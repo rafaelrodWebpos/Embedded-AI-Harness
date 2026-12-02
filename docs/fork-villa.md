@@ -208,6 +208,33 @@ ip_forward restored, closed state on failure).
 * The capability is reported only with a valid enabled config and an expander
   that answered its set-up. Host tests: `pytest/host/test_dut_outputs.py`.
 
+### villa-3: `bench-lazos-fuga` (CR-TB-16, 2026-12-02) — not installed
+
+| Capability (villa-3) | API | What it does |
+|---|---|---|
+| `bench-lazos-fuga` | `GET /api/stim/loops`, `POST /api/stim/loop {"loop": 1-8, "state": "seca"\|"mojada"\|"abierta"\|"corto"}`, `POST /api/stim/reset` | Puts each of the 8 supervised leak loops in one of its four states with CD4066 switches |
+
+* `pi/stim_switches.py`; config `/etc/rfc2217/stim.json` (installed
+  **disabled**): bus, `reset_state` (default `seca`) and, per loop, the
+  expander address and the pins of its three switches. Example: loops 1–4 on
+  0x20, loops 5–8 on 0x21, pins 0–11 (series, wet, short per loop).
+* Three switches per loop: **series** (off → `abierta`), **wet** (a 4.3 kΩ ±1 %
+  resistor across the 10 kΩ EOL: 3.0 kΩ, fraction 0.23, inside the agua FSD
+  `mojada` band 0.05–0.40; FR-SON-01 asks for 3 kΩ) and **short** (on → `corto`).
+  `seca` = series on; `mojada` = series + wet; `corto` = series + short.
+* CD4066 on-resistance: 125–270 Ω typical at 5 V, up to ~500 Ω worst case.
+  `mojada` stays inside its band (≈ 0.27 with 500 Ω in both the series and
+  the wet switch); `corto` at 500 Ω gives
+  0.048, close to the 0.05 edge — measure Ron when the parts arrive.
+* A loop's three switches sit on one expander and its new state goes out in one
+  OLAT write; `reset` writes each expander once. At start-up the latch is set to
+  `reset_state` before the direction register, and only the configured pins
+  become outputs. 0x22 (the DUT-outputs expander) is refused.
+* Until the portal starts the MCP23017 pins are inputs: the CD4066 control
+  inputs need pull-downs on the board (all off = every loop `abierta`).
+* Way back: `stim_switches.py --off` drives every configured pin low and returns
+  them to inputs. Host tests: `pytest/host/test_stim_switches.py`.
+
 ## Install on the Pi
 
 0. **Snapshot** (needed by the way back), as root on the Pi:

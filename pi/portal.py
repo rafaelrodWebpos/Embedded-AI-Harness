@@ -36,6 +36,7 @@ import api_auth
 import capture_controller
 import dac_mcp4728
 import dut_outputs
+import stim_switches
 import dns_override
 import flash_args
 import multipart_body
@@ -89,6 +90,10 @@ DAC = None
 # enables it and the expander answered its set-up as inputs at start-up.
 DUT_OUTPUTS_CONFIG_FILE = "/etc/rfc2217/dut_outputs.json"
 DUT_OUTPUTS = None
+# villa-3 (CR-TB-16): bench-lazos-fuga, only when /etc/rfc2217/stim.json enables
+# it and the 5 V expanders answered their set-up (every loop at reset_state).
+STIM_CONFIG_FILE = "/etc/rfc2217/stim.json"
+STIM = None
 
 
 def _capabilities():
@@ -106,6 +111,8 @@ def _capabilities():
         caps.append("bench-dac")
     if DUT_OUTPUTS is not None:
         caps.append("bench-salidas-dut")
+    if STIM is not None:
+        caps.append("bench-lazos-fuga")
     return caps
 
 
@@ -2850,6 +2857,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path in ("/api/dut_outputs/state", "/api/dut_outputs/changes"):
             status, body = dut_outputs.api_get(path, parse_qs(parsed.query), DUT_OUTPUTS)
             self._send_json(body, status)
+        elif path == "/api/stim/loops":
+            status, body, _ = stim_switches.api("GET", path, None, STIM)
+            self._send_json(body, status)
         elif path == "/api/dac/status":
             if DAC is None:
                 self._send_json({"ok": False, "error": "bench-dac not available"}, 501)
@@ -2934,6 +2944,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/capture/stop":
             CAPTURE.stop()
             self._send_json({"ok": True, **CAPTURE.result()})
+        elif path in ("/api/stim/loop", "/api/stim/reset"):
+            status, body, line = stim_switches.api("POST", path, self._read_json, STIM)
+            if line:
+                log_activity(line, "stim")
+            self._send_json(body, status)
         elif path == "/api/dac/set":
             self._handle_dac_set()
         elif path == "/api/dac/reset":
@@ -6198,7 +6213,7 @@ async function sdrPoll() {
 # ---------------------------------------------------------------------------
 
 def main():
-    global slots, host_ip, hostname, _egress_ready, _dns_override_ready, API_TOKEN, DAC, DUT_OUTPUTS
+    global slots, host_ip, hostname, _egress_ready, _dns_override_ready, API_TOKEN, DAC, DUT_OUTPUTS, STIM
 
     slots = load_config(CONFIG_FILE)
 
@@ -6278,6 +6293,16 @@ def main():
             DUT_OUTPUTS = rec
     except Exception as e:
         print(f"[portal] DUT outputs unavailable: {e}", flush=True)
+    # villa-3 (CR-TB-16): the 5 V stimulus expanders latch every loop at its
+    # reset state, then only the configured pins become outputs.
+    try:
+        cfg = stim_switches.load_config(STIM_CONFIG_FILE)
+        if cfg is not None:
+            sw = stim_switches.Switches(cfg)
+            sw.start()
+            STIM = sw
+    except Exception as e:
+        print(f"[portal] stimulus switches unavailable: {e}", flush=True)
     # DNS override starts OFF too (bench-dns-override).
     try:
         wifi_controller.dns_override_reset()
