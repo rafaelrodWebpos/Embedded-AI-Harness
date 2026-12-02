@@ -131,6 +131,60 @@ ip_forward restored, closed state on failure).
   full matches (no trailing newline); **S6-09** the HTTPS test server does each
   TLS handshake in its own thread with a 5 s timeout.
 
+### villa-3: `bench-dac` (CR-TB-20, 2026-12-02) — not installed
+
+| Capability (villa-3) | API | What it does |
+|---|---|---|
+| `bench-dac` | `GET /api/dac/status`, `POST /api/dac/set` `{"channel": 0-3, "volts": x}`, `POST /api/dac/reset` | Programmable voltages from a generic MCP4728 4-channel DAC on the Pi's I²C (12 bits; per channel VDD or internal 4.096 V reference) |
+
+* `pi/dac_mcp4728.py`; config `/etc/rfc2217/dac.json` (installed **disabled** from
+  `pi/config/dac.json`). What each channel drives and its `max_v` are bench wiring
+  facts written there by the owner; the example is the CR-TB-20 wiring (pressure
+  0–5 V, battery-voltage input, loop reference through an MCP6002 follower at 3.3 V).
+* Only configured channels can be set; a value above `max_v` or below 0 is refused
+  (400), never clamped. Rounding to a DAC code never goes above `max_v`.
+* Accuracy: a `vdd` channel is exactly as good as VDD (write the measured 5 V rail
+  in `vdd_v`; the 0–5 V pressure channel needs it). Every channel that feeds a
+  3.3 V circuit uses `"reference": "internal"` (2.048 V × 2, independent of VDD,
+  max 4.096 V), so `max_v` does not move with the 5 V rail.
+* At portal start-up and on `POST /api/dac/reset` every configured channel goes to
+  its `default_v` and the others to 0 V. Only the volatile registers are written
+  (no EEPROM). The capability is reported only if the config is valid and the DAC
+  answered that reset.
+* The DAC holds its last output while powered, also with the portal stopped; the
+  way back sets every channel to 0 V before deleting the module.
+* Before connecting the DAC board (owner's conditions, CR-TB-20): measure the
+  voltage of its I²C pull-ups (at 5 V it needs a level shifter or the pull-ups
+  removed); no DAC output goes straight to a 3.3 V input (follower or divider).
+  The MCP4728 factory address 0x60 is also the Si5351's, and the signal generator
+  probes bus 1, 0x60 unless its config says otherwise: the portal refuses the DAC
+  while the Si5351 is enabled on the same bus and address. The bench has no
+  Si5351 (owner, 2026-12-02): when the DAC is installed, `/etc/rfc2217/signalgen.json`
+  gets `"si5351": {"enabled": false, ...}`, which also stops the signal generator
+  from probing 0x60 (the GPCLK backend is unchanged).
+* Electrical design of the bench (owner, 2026-12-02; shared with the 4066 CRs
+  CR-TB-16/17/18 and with CR-TB-22): one hardware I²C bus (bus 1, no overlay, no
+  change to the Pi's config) split by the HiLetgo level shifter.
+
+  | Side | Devices | I²C address |
+  |---|---|---|
+  | 3.3 V | Raspberry Pi (master) | — |
+  | 3.3 V | MCP23017 reading the DUT outputs (CR-TB-22) | 0x22 (A2..A0 = 010), proposed |
+  | 5 V | MCP4728 DAC (CR-TB-20) | 0x60 (factory) |
+  | 5 V | MCP23017 #1 driving CD4066BE switches (CR-TB-16/17/18) | 0x20 (000), proposed |
+  | 5 V | MCP23017 #2 driving CD4066BE switches (CR-TB-16/17/18) | 0x21 (001), proposed |
+
+  The CD4066BE run at 5 V, driven by the 5 V MCP23017s. No two devices share an
+  address (MCP23017 range 0x20–0x27, MCP4728 0x60–0x67); the three MCP23017s must
+  have their A0–A2 pins strapped as above. The DAC's pull-ups are measured by the
+  owner on arrival; with the level shifter, 5 V on the DAC side is correct.
+* Writes are serialised (one lock per DAC); after a power cycle the outputs are
+  whatever the DAC's EEPROM holds (0 V from the factory) until the portal starts —
+  check that once on a second-hand board.
+* New dependency on the Pi: `smbus2` (already used by the signal generator).
+* Host tests: `pytest/host/test_dac_mcp4728.py` (frames against the datasheet,
+  config and request checks, reset and zero plans with a fake bus).
+
 ## Install on the Pi
 
 0. **Snapshot** (needed by the way back), as root on the Pi:

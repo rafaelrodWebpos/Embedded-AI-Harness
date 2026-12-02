@@ -48,12 +48,16 @@ done
 echo "3/5 restaurar ip_forward"
 sysctl -w "net.ipv4.ip_forward=$(cat "$SNAP/ip_forward-antes")"
 
+# villa-3 (CR-TB-20): el DAC mantiene su última salida mientras tenga alimentación
+if [ -f /usr/local/bin/dac_mcp4728.py ] && [ -f /etc/rfc2217/dac.json ]; then
+    python3 /usr/local/bin/dac_mcp4728.py --zero /etc/rfc2217/dac.json || echo "AVISO: no se pudo poner el DAC a 0 V"
+fi
 echo "4/5 restaurar los archivos del banco original"
 tar xzf "$SNAP/archivos-antes.tgz" -C /
-rm -f /usr/local/bin/ap_egress.py /usr/local/bin/dns_override.py /usr/local/bin/capture_controller.py \
+rm -f /usr/local/bin/ap_egress.py /usr/local/bin/dns_override.py /usr/local/bin/capture_controller.py /usr/local/bin/dac_mcp4728.py \
       /usr/local/bin/api_auth.py /usr/local/bin/run_dir.py /usr/local/bin/multipart_body.py /usr/local/bin/flash_args.py \
       /usr/local/share/harness/build /tmp/mqtt-tester/passwd /tmp/wifi-tester/dns-override-hosts \
-      /etc/rfc2217/api-token /etc/rfc2217/mqtt-allow
+      /etc/rfc2217/api-token /etc/rfc2217/mqtt-allow /etc/rfc2217/dac.json
 rm -rf /var/lib/rfc2217/dns-override-tls /run/harness
 systemctl daemon-reload
 udevadm control --reload-rules || true
@@ -69,8 +73,10 @@ restos=""
 [ -e /etc/rfc2217/api-token ] && restos="$restos /etc/rfc2217/api-token"
 [ -e /etc/rfc2217/mqtt-allow ] && restos="$restos /etc/rfc2217/mqtt-allow"
 [ -e /run/harness ] && restos="$restos /run/harness"
+[ -e /etc/rfc2217/dac.json ] && restos="$restos /etc/rfc2217/dac.json"
+[ -e /usr/local/bin/dac_mcp4728.py ] && restos="$restos /usr/local/bin/dac_mcp4728.py"
 echo "ficheros del fork que quedan:${restos:- ninguno}"
-if [ "$quedan" -ne 0 ] || [ -n "$restos" ] || [ -z "$info" ] || echo "$info" | grep -qE 'bench-ap-internet|bench-dns-override|bench-traffic-capture|bench-mqtt-auth'; then
+if [ "$quedan" -ne 0 ] || [ -n "$restos" ] || [ -z "$info" ] || echo "$info" | grep -qE 'bench-ap-internet|bench-dns-override|bench-traffic-capture|bench-mqtt-auth|bench-dac'; then
     echo "VUELTA ATRÁS INCOMPLETA: revisar a mano"; exit 1
 fi
 echo "Banco original restaurado. (Este comando se queda en /usr/local/sbin; se puede borrar.)"
