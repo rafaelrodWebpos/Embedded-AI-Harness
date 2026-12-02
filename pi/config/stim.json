@@ -11,5 +11,9 @@
     {"loop": 6, "address": 33, "series": 3, "wet": 4, "short": 5},
     {"loop": 7, "address": 33, "series": 6, "wet": 7, "short": 8},
     {"loop": 8, "address": 33, "series": 9, "wet": 10, "short": 11}
+  ],
+  "limits": [
+    {"limit": "abierta", "address": 35, "cut": 0, "force": 1},
+    {"limit": "cerrada", "address": 35, "cut": 2, "force": 3}
   ]
 }

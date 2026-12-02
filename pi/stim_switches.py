@@ -1,5 +1,8 @@
-"""villa-3 (CR-TB-16): `bench-lazos-fuga` — put each supervised leak loop of the
-DUT in `seca`, `mojada`, `abierta` or `corto` with CD4066 analog switches.
+"""villa-3 (CR-TB-16, CR-TB-17): stimulus switches — CD4066 analog switches
+driven by MCP23017 outputs on the 5 V side of the bench's I²C bus 1.
+
+`bench-lazos-fuga` (CR-TB-16): put each supervised leak loop of the DUT in
+`seca`, `mojada`, `abierta` or `corto`.
 
 Each loop has three switches, driven by MCP23017 outputs on the 5 V side of the
 bench's I²C bus 1 (0x20 for loops 1-4, 0x21 for loops 5-8 on the CR-TB-16 bench):
@@ -14,20 +17,39 @@ bench's I²C bus 1 (0x20 for loops 1-4, 0x21 for loops 5-8 on the CR-TB-16 bench
     abierta     off   off   off
     corto       on    off   on
 
-API: `GET /api/stim/loops`, `POST /api/stim/loop {"loop": 1-8, "state": ...}`,
-`POST /api/stim/reset` (every configured loop back to `reset_state`).
+API: `GET /api/stim/loops`, `POST /api/stim/loop {"loop": 1-8, "state": ...}`.
+
+`bench-finales-valvula` (CR-TB-17): with the real valve, each limit switch
+(`abierta`, `cerrada`) has two switches (0x23 on the CR-TB-17 bench):
+
+    cut     in series with the real limit contact   off -> the limit never arrives
+    force   across the node's limit input           on  -> the limit is active
+
+    state     cut  force
+    real       on   off     the node sees the real contact (follows the motor)
+    activo     on   on      forced active
+    cortado    off  off     cut: never arrives
+
+API: `GET /api/stim/limits`, `POST /api/stim/limit {"limit": "abierta"|"cerrada",
+"state": "real"|"activo"|"cortado"}`.
+
+`POST /api/stim/reset`: every loop back to `reset_state`, every limit to `real`.
 
 Safety:
 * Only the pins named in `/etc/rfc2217/stim.json` (installed disabled) are ever
   made outputs; every other pin of the expander stays an input.
 * 0x22 is refused: it is the DUT-outputs expander (bench-salidas-dut), inputs only.
-* A loop's three switches must sit on one expander: its new state is written
-  in one OLAT transfer, so the loop never passes through another state.
+* A loop's (or a limit's) switches must sit on one expander: its new state is
+  written in one OLAT transfer, so it never passes through another state.
 * At portal start-up and on reset every loop goes to `reset_state` (`seca`,
-  the node's normal state). The output latch is written before the direction
+  the node's normal state) and every limit to `real`. The output latch is written before the direction
   register, so no pin is ever driven with a stale level.
-* Until the portal starts the MCP23017 pins are inputs: the CD4066 control
-  lines need pull-downs on the board (all switches off = every loop `abierta`).
+* After a power cut the MCP23017 pins are inputs until the portal starts: the
+  CD4066 control lines need pull-downs on the board (all switches off = every
+  loop `abierta`, every limit `cortado`). If the portal stops or crashes, the
+  expanders keep driving their last state; the way back turns them off.
+* The shadow of each latch follows only acknowledged writes; a write whose ACK
+  was lost may have reached the expander anyway (status could then be stale).
 
 `pytest/host/test_stim_switches.py` covers the pure parts with a fake bus.
 """
@@ -52,7 +74,20 @@ LOOP_STATES = {                 # (series, wet, short)
     "corto": (1, 0, 1),
 }
 ROLES = ("series", "wet", "short")
+LIMITS = ("abierta", "cerrada")
+LIMIT_STATES = {                # (cut, force)
+    "real": (1, 0),
+    "activo": (1, 1),
+    "cortado": (0, 0),
+}
+LIMIT_ROLES = ("cut", "force")
+LIMIT_RESET = "real"
 RESERVED_ADDRESSES = (0x22,)    # bench-salidas-dut: inputs only, never driven
+# kind -> (config key, id field, roles, states, capability)
+KINDS = {
+    "loop": ("loops", "loop", ROLES, LOOP_STATES, "bench-lazos-fuga"),
+    "limit": ("limits", "limit", LIMIT_ROLES, LIMIT_STATES, "bench-finales-valvula"),
+}
 
 
 class StimConfigError(ValueError):
@@ -65,9 +100,17 @@ def _int(value, what, lo, hi):
     return value
 
 
+def _channel_id(kind, value):
+    if kind == "loop":
+        return _int(value, "loop", LOOPS.start, LOOPS.stop - 1)
+    if not isinstance(value, str) or value not in LIMITS:
+        raise StimConfigError(f"limit must be one of {list(LIMITS)}")
+    return value
+
+
 def parse_config(data):
     """Validate stim.json. Returns a dict, or None when disabled."""
-    if not isinstance(data, dict) or not data.get("enabled"):
+    if not isinstance(data, dict) or data.get("enabled") is not True:
         return None
     bus = data.get("bus", 1)
     if isinstance(bus, bool) or not isinstance(bus, int) or bus < 0:
@@ -75,31 +118,34 @@ def parse_config(data):
     reset_state = data.get("reset_state", "seca")
     if not isinstance(reset_state, str) or reset_state not in LOOP_STATES:
         raise StimConfigError(f"reset_state must be one of {sorted(LOOP_STATES)}")
-    loops = {}
+    out = {"bus": bus, "reset_state": reset_state}
     used = set()
-    items = data.get("loops") or []
-    if not isinstance(items, list):
-        raise StimConfigError("loops must be a list")
-    for item in items:
-        if not isinstance(item, dict):
-            raise StimConfigError("each loop must be an object")
-        n = _int(item.get("loop"), "loop", LOOPS.start, LOOPS.stop - 1)
-        if n in loops:
-            raise StimConfigError(f"loop {n} configured twice")
-        addr = _int(item.get("address"), f"loop {n} address", 0x20, 0x27)
-        if addr in RESERVED_ADDRESSES:
-            raise StimConfigError(f"loop {n}: address 0x{addr:02x} is the DUT-outputs expander")
-        pins = {}
-        for role in ROLES:
-            pin = _int(item.get(role), f"loop {n} {role} pin", 0, PINS - 1)
-            if (addr, pin) in used:
-                raise StimConfigError(f"loop {n}: pin {pin} at 0x{addr:02x} used twice")
-            used.add((addr, pin))
-            pins[role] = pin
-        loops[n] = {"address": addr, **pins}
-    if not loops:
-        raise StimConfigError("no loop configured")
-    return {"bus": bus, "reset_state": reset_state, "loops": loops}
+    for kind, (key, field, roles, _, _) in KINDS.items():
+        items = data.get(key) or []
+        if not isinstance(items, list):
+            raise StimConfigError(f"{key} must be a list")
+        chans = {}
+        for item in items:
+            if not isinstance(item, dict):
+                raise StimConfigError(f"each {kind} must be an object")
+            n = _channel_id(kind, item.get(field))
+            if n in chans:
+                raise StimConfigError(f"{kind} {n} configured twice")
+            addr = _int(item.get("address"), f"{kind} {n} address", 0x20, 0x27)
+            if addr in RESERVED_ADDRESSES:
+                raise StimConfigError(f"{kind} {n}: address 0x{addr:02x} is the DUT-outputs expander")
+            pins = {}
+            for role in roles:
+                pin = _int(item.get(role), f"{kind} {n} {role} pin", 0, PINS - 1)
+                if (addr, pin) in used:
+                    raise StimConfigError(f"{kind} {n}: pin {pin} at 0x{addr:02x} used twice")
+                used.add((addr, pin))
+                pins[role] = pin
+            chans[n] = {"address": addr, **pins}
+        out[key] = chans
+    if not out["loops"] and not out["limits"]:
+        raise StimConfigError("no loop or limit configured")
+    return out
 
 
 def load_config(path):
@@ -113,36 +159,63 @@ def load_config(path):
     return parse_config(data)
 
 
+def capabilities(config):
+    """The capabilities this config provides (a kind with no channel: none)."""
+    return [KINDS[k][4] for k in KINDS if config[KINDS[k][0]]]
+
+
+def _channels(config):
+    """[(kind, id)] of every configured channel."""
+    return [(k, n) for k in KINDS for n in config[KINDS[k][0]]]
+
+
+def _reset_state(config, kind):
+    return config["reset_state"] if kind == "loop" else LIMIT_RESET
+
+
 def output_masks(config):
     """{address: 16-bit mask of the pins this config drives}."""
     masks = {}
-    for lp in config["loops"].values():
-        for role in ROLES:
-            masks[lp["address"]] = masks.get(lp["address"], 0) | (1 << lp[role])
+    for kind, n in _channels(config):
+        key, _, roles, _, _ = KINDS[kind]
+        ch = config[key][n]
+        for role in roles:
+            masks[ch["address"]] = masks.get(ch["address"], 0) | (1 << ch[role])
     return masks
 
 
-def loop_bits(config, loop, state):
-    """(address, mask, value) for one loop in one state."""
-    lp = config["loops"][loop]
+def channel_bits(config, kind, n, state):
+    """(address, mask, value) for one channel in one state."""
+    key, _, roles, states, _ = KINDS[kind]
+    ch = config[key][n]
     mask = value = 0
-    for role, on in zip(ROLES, LOOP_STATES[state]):
-        mask |= 1 << lp[role]
-        value |= on << lp[role]
-    return lp["address"], mask, value
+    for role, on in zip(roles, states[state]):
+        mask |= 1 << ch[role]
+        value |= on << ch[role]
+    return ch["address"], mask, value
+
+
+def loop_bits(config, loop, state):
+    return channel_bits(config, "loop", loop, state)
+
+
+def parse_request(kind, body, config):
+    """`{"loop"|"limit": id, "state": s}` -> (id, state). ValueError -> 400."""
+    key, field, _, states, _ = KINDS[kind]
+    if not isinstance(body, dict):
+        raise ValueError("body must be a JSON object")
+    n = body.get(field)
+    valid = config[key]
+    if isinstance(n, bool) or not isinstance(n, (int, str)) or n not in valid:
+        raise ValueError(f"{field} must be one of {sorted(valid)}")
+    state = body.get("state")
+    if not isinstance(state, str) or state not in states:
+        raise ValueError(f"state must be one of {sorted(states)}")
+    return n, state
 
 
 def parse_loop_request(body, config):
-    """`{"loop": n, "state": s}` -> (loop, state). ValueError -> 400."""
-    if not isinstance(body, dict):
-        raise ValueError("body must be a JSON object")
-    n = body.get("loop")
-    if isinstance(n, bool) or not isinstance(n, int) or n not in config["loops"]:
-        raise ValueError(f"loop must be one of {sorted(config['loops'])}")
-    state = body.get("state")
-    if not isinstance(state, str) or state not in LOOP_STATES:
-        raise ValueError(f"state must be one of {sorted(LOOP_STATES)}")
-    return n, state
+    return parse_request("loop", body, config)
 
 
 class Switches:
@@ -153,7 +226,7 @@ class Switches:
         self._lock = threading.Lock()
         self._masks = output_masks(config)
         self._olat = {a: 0 for a in self._masks}
-        self.states = {n: None for n in config["loops"]}
+        self.states = {c: None for c in _channels(config)}
         if bus_factory is None:
             if smbus2 is None:
                 raise StimConfigError("smbus2 not installed")
@@ -168,36 +241,40 @@ class Switches:
     def _write_olat(self, addr, word):
         self._bus.write_i2c_block_data(addr, OLATA, [word & 0xFF, word >> 8])
 
-    def _plan(self, loops, state):
-        """{address: new latch word} with `loops` in `state`; nothing written yet."""
+    def _plan(self, targets):
+        """{address: new latch word} with each (kind, id, state) applied; nothing written."""
         new = dict(self._olat)
-        for n in loops:
-            addr, mask, value = loop_bits(self.config, n, state)
+        for kind, n, state in targets:
+            addr, mask, value = channel_bits(self.config, kind, n, state)
             new[addr] = (new[addr] & ~mask) | value
         return new
 
+    def _reset_targets(self):
+        return [(k, n, _reset_state(self.config, k)) for k, n in _channels(self.config)]
+
     def _commit(self, addr, word):
-        """Write one expander's latch; the shadow and the loop states follow only
+        """Write one expander's latch; the shadow and the states follow only
         what the expander acknowledged."""
         self._write_olat(addr, word)
         self._olat[addr] = word
-        for n, lp in self.config["loops"].items():
-            if lp["address"] == addr:
-                self.states[n] = self._decode(n)
+        for kind, n in self.states:
+            if self.config[KINDS[kind][0]][n]["address"] == addr:
+                self.states[(kind, n)] = self._decode(kind, n)
 
-    def _decode(self, n):
-        lp = self.config["loops"][n]
-        bits = tuple((self._olat[lp["address"]] >> lp[r]) & 1 for r in ROLES)
-        for name, b in LOOP_STATES.items():
+    def _decode(self, kind, n):
+        key, _, roles, states, _ = KINDS[kind]
+        ch = self.config[key][n]
+        bits = tuple((self._olat[ch["address"]] >> ch[r]) & 1 for r in roles)
+        for name, b in states.items():
             if b == bits:
                 return name
         return None
 
     def start(self):
-        """Latch the reset state, then make only the configured pins outputs.
+        """Latch the reset states, then make only the configured pins outputs.
         On any failure the expanders already touched go back to all-off inputs."""
         with self._lock:
-            new = self._plan(self.config["loops"], self.config["reset_state"])
+            new = self._plan(self._reset_targets())
             touched = []
             try:
                 for addr, mask in self._masks.items():
@@ -211,49 +288,62 @@ class Switches:
                 self.close()
                 raise
             self._olat = new
-            for n in self.config["loops"]:
-                self.states[n] = self.config["reset_state"]
+            for kind, n, state in self._reset_targets():
+                self.states[(kind, n)] = state
 
-    def set_loop(self, loop, state):
-        """One OLAT write; returns the loop's previous state."""
+    def set(self, kind, n, state):
+        """One OLAT write; returns the channel's previous state."""
         with self._lock:
-            before = self.states[loop]
-            addr = self.config["loops"][loop]["address"]
-            self._commit(addr, self._plan([loop], state)[addr])
+            before = self.states[(kind, n)]
+            addr = self.config[KINDS[kind][0]][n]["address"]
+            self._commit(addr, self._plan([(kind, n, state)])[addr])
             return before
 
+    def set_loop(self, loop, state):
+        return self.set("loop", loop, state)
+
     def reset(self):
-        """Every loop to reset_state: one OLAT transfer per expander."""
+        """Every channel to its reset state: one OLAT transfer per expander."""
         with self._lock:
-            new = self._plan(self.config["loops"], self.config["reset_state"])
+            new = self._plan(self._reset_targets())
             for addr in self._masks:
                 self._commit(addr, new[addr])
 
     def status(self):
         with self._lock:
             states = dict(self.states)
-        return {"bus": self.config["bus"], "reset_state": self.config["reset_state"],
-                "loops": [{"loop": n, "address": self.config["loops"][n]["address"], "state": s}
-                          for n, s in sorted(states.items())]}
+        out = {"bus": self.config["bus"], "reset_state": self.config["reset_state"]}
+        for kind, (key, field, _, _, _) in KINDS.items():
+            out[key] = [{field: n, "address": self.config[key][n]["address"], "state": states[(kind, n)]}
+                        for n in sorted(self.config[key])]
+        return out
+
+
+ROUTES = {"/api/stim/loops": "loop", "/api/stim/limits": "limit"}
+SET_ROUTES = {"/api/stim/loop": "loop", "/api/stim/limit": "limit"}
 
 
 def api(method, path, read_body, switches):
     """The stimulus routes, for the portal: (http_status, response body, log line
-    or None). `read_body()` returns the parsed JSON body (ValueError on bad JSON)."""
-    if switches is None:
-        return 501, {"ok": False, "error": "bench-lazos-fuga not available"}, None
-    if method == "GET" and path == "/api/stim/loops":
+    or None). `read_body()` returns the parsed JSON body (ValueError on bad JSON).
+    A kind with no configured channel answers 501 (its capability is not reported)."""
+    kind = ROUTES.get(path) if method == "GET" else SET_ROUTES.get(path) if method == "POST" else None
+    if switches is None or (kind and not switches.config[KINDS[kind][0]]):
+        cap = KINDS[kind][4] if kind else "stimulus switches"
+        return 501, {"ok": False, "error": f"{cap} not available"}, None
+    if method == "GET" and kind:
         return 200, {"ok": True, **switches.status()}, None
-    if method == "POST" and path == "/api/stim/loop":
+    if method == "POST" and kind:
         try:
-            n, state = parse_loop_request(read_body(), switches.config)
+            n, state = parse_request(kind, read_body(), switches.config)
         except ValueError as e:
-            return 400, {"ok": False, "error": str(e)}, f"stimulus loop refused: {e}"
-        what = f"loop {n} -> {state}"
-        action = lambda: f"loop {n}: {switches.set_loop(n, state)} -> {state}"   # noqa: E731
+            return 400, {"ok": False, "error": str(e)}, f"stimulus {kind} refused: {e}"
+        what = f"{kind} {n} -> {state}"
+        action = lambda: f"{kind} {n}: {switches.set(kind, n, state)} -> {state}"   # noqa: E731
     elif method == "POST" and path == "/api/stim/reset":
         what = "reset"
-        action = lambda: (switches.reset(), f"reset: every loop {switches.config['reset_state']}")[1]  # noqa: E731
+        action = lambda: (switches.reset(), "reset: loops "  # noqa: E731
+                          f"{switches.config['reset_state']}, limits {LIMIT_RESET}")[1]
     else:
         return 404, {"ok": False, "error": "not found"}, None
     try:
@@ -274,7 +364,7 @@ def _off(bus, addr):
 
 
 def all_off(config, bus_factory=None):
-    """Way back: every configured pin low and back to input (all loops abierta).
+    """Way back: every configured pin low and back to input (loops abierta, limits cortado).
     Every expander is tried even if one does not answer; returns the ones that failed."""
     sw = Switches(config, bus_factory)
     failed = []
