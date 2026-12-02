@@ -35,6 +35,7 @@ import ap_egress
 import api_auth
 import capture_controller
 import dac_mcp4728
+import dut_outputs
 import dns_override
 import flash_args
 import multipart_body
@@ -84,6 +85,10 @@ wifi_controller.AP_STOP_HOOKS.append(CAPTURE.stop)        # S6-05: every AP stop
 # DAC answered the reset to its defaults at start-up.
 DAC_CONFIG_FILE = "/etc/rfc2217/dac.json"
 DAC = None
+# villa-3 (CR-TB-22): bench-salidas-dut, only when /etc/rfc2217/dut_outputs.json
+# enables it and the expander answered its set-up as inputs at start-up.
+DUT_OUTPUTS_CONFIG_FILE = "/etc/rfc2217/dut_outputs.json"
+DUT_OUTPUTS = None
 
 
 def _capabilities():
@@ -99,6 +104,8 @@ def _capabilities():
     caps.append("bench-serial-write")
     if DAC is not None:
         caps.append("bench-dac")
+    if DUT_OUTPUTS is not None:
+        caps.append("bench-salidas-dut")
     return caps
 
 
@@ -2840,6 +2847,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json({"ok": True, **wifi_controller.dns_override_status()})
         elif path == "/api/capture/result":
             self._send_json({"ok": True, **CAPTURE.result()})
+        elif path in ("/api/dut_outputs/state", "/api/dut_outputs/changes"):
+            status, body = dut_outputs.api_get(path, parse_qs(parsed.query), DUT_OUTPUTS)
+            self._send_json(body, status)
         elif path == "/api/dac/status":
             if DAC is None:
                 self._send_json({"ok": False, "error": "bench-dac not available"}, 501)
@@ -6188,7 +6198,7 @@ async function sdrPoll() {
 # ---------------------------------------------------------------------------
 
 def main():
-    global slots, host_ip, hostname, _egress_ready, _dns_override_ready, API_TOKEN, DAC
+    global slots, host_ip, hostname, _egress_ready, _dns_override_ready, API_TOKEN, DAC, DUT_OUTPUTS
 
     slots = load_config(CONFIG_FILE)
 
@@ -6258,6 +6268,16 @@ def main():
             DAC = dac
     except Exception as e:
         print(f"[portal] DAC unavailable: {e}", flush=True)
+    # villa-3 (CR-TB-22): the DUT-outputs expander is set up as inputs only and
+    # polled from here on (bench-salidas-dut); any failure leaves it unreported.
+    try:
+        cfg = dut_outputs.load_config(DUT_OUTPUTS_CONFIG_FILE)
+        if cfg is not None:
+            rec = dut_outputs.Recorder(cfg, dut_outputs.Expander(cfg))
+            rec.start()
+            DUT_OUTPUTS = rec
+    except Exception as e:
+        print(f"[portal] DUT outputs unavailable: {e}", flush=True)
     # DNS override starts OFF too (bench-dns-override).
     try:
         wifi_controller.dns_override_reset()

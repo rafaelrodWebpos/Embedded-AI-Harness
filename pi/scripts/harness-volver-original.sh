@@ -54,10 +54,10 @@ if [ -f /usr/local/bin/dac_mcp4728.py ] && [ -f /etc/rfc2217/dac.json ]; then
 fi
 echo "4/5 restaurar los archivos del banco original"
 tar xzf "$SNAP/archivos-antes.tgz" -C /
-rm -f /usr/local/bin/ap_egress.py /usr/local/bin/dns_override.py /usr/local/bin/capture_controller.py /usr/local/bin/dac_mcp4728.py \
+rm -f /usr/local/bin/ap_egress.py /usr/local/bin/dns_override.py /usr/local/bin/capture_controller.py /usr/local/bin/dac_mcp4728.py /usr/local/bin/dut_outputs.py \
       /usr/local/bin/api_auth.py /usr/local/bin/run_dir.py /usr/local/bin/multipart_body.py /usr/local/bin/flash_args.py \
       /usr/local/share/harness/build /tmp/mqtt-tester/passwd /tmp/wifi-tester/dns-override-hosts \
-      /etc/rfc2217/api-token /etc/rfc2217/mqtt-allow /etc/rfc2217/dac.json
+      /etc/rfc2217/api-token /etc/rfc2217/mqtt-allow /etc/rfc2217/dac.json /etc/rfc2217/dut_outputs.json
 rm -rf /var/lib/rfc2217/dns-override-tls /run/harness
 systemctl daemon-reload
 udevadm control --reload-rules || true
@@ -75,8 +75,10 @@ restos=""
 [ -e /run/harness ] && restos="$restos /run/harness"
 [ -e /etc/rfc2217/dac.json ] && restos="$restos /etc/rfc2217/dac.json"
 [ -e /usr/local/bin/dac_mcp4728.py ] && restos="$restos /usr/local/bin/dac_mcp4728.py"
+[ -e /etc/rfc2217/dut_outputs.json ] && restos="$restos /etc/rfc2217/dut_outputs.json"
+[ -e /usr/local/bin/dut_outputs.py ] && restos="$restos /usr/local/bin/dut_outputs.py"
 echo "ficheros del fork que quedan:${restos:- ninguno}"
-if [ "$quedan" -ne 0 ] || [ -n "$restos" ] || [ -z "$info" ] || echo "$info" | grep -qE 'bench-ap-internet|bench-dns-override|bench-traffic-capture|bench-mqtt-auth|bench-dac'; then
+if [ "$quedan" -ne 0 ] || [ -n "$restos" ] || [ -z "$info" ] || echo "$info" | grep -qE 'bench-ap-internet|bench-dns-override|bench-traffic-capture|bench-mqtt-auth|bench-dac|bench-salidas-dut'; then
     echo "VUELTA ATRÁS INCOMPLETA: revisar a mano"; exit 1
 fi
 echo "Banco original restaurado. (Este comando se queda en /usr/local/sbin; se puede borrar.)"
