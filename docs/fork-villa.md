@@ -169,10 +169,16 @@ ip_forward restored, closed state on failure).
   | Side | Devices | I²C address |
   |---|---|---|
   | 3.3 V | Raspberry Pi (master) | — |
-  | 3.3 V | MCP23017 reading the DUT outputs (CR-TB-22) | 0x22 (A2..A0 = 010), proposed |
+  | 3.3 V | MCP23017 reading the DUT outputs (CR-TB-22) | 0x22 (A2..A0 = 010) |
   | 5 V | MCP4728 DAC (CR-TB-20) | 0x60 (factory) |
-  | 5 V | MCP23017 #1 driving CD4066BE switches (CR-TB-16/17/18) | 0x20 (000), proposed |
-  | 5 V | MCP23017 #2 driving CD4066BE switches (CR-TB-16/17/18) | 0x21 (001), proposed |
+  | 5 V | MCP23017 #1, CD4066BE of the 8 loops (CR-TB-16), loops 1–4 | 0x20 (000) |
+  | 5 V | MCP23017 #2, CD4066BE of the 8 loops (CR-TB-16), loops 5–8 | 0x21 (001) |
+  | 5 V | MCP23017 #3, CD4066BE of the valve limits (force and cut, CR-TB-17) and float, mains, button (CR-TB-18) — 7 switches | 0x23 (011) |
+
+  Switch count (owner, 2026-12-02): 24 for the loops (3 per loop: series =
+  open, parallel resistor = wet, short) + 4 for the valve limits + float + mains
+  + button = 31; one expander per side of the 80–90 % rule, so a third one on
+  the 5 V side. One MCP23017 of the five bought is a spare.
 
   The CD4066BE run at 5 V, driven by the 5 V MCP23017s. No two devices share an
   address (MCP23017 range 0x20–0x27, MCP4728 0x60–0x67); the three MCP23017s must
@@ -184,6 +190,23 @@ ip_forward restored, closed state on failure).
 * New dependency on the Pi: `smbus2` (already used by the signal generator).
 * Host tests: `pytest/host/test_dac_mcp4728.py` (frames against the datasheet,
   config and request checks, reset and zero plans with a fake bus).
+
+### villa-3: `bench-salidas-dut` (CR-TB-22, 2026-12-02) — not installed
+
+| Capability (villa-3) | API | What it does |
+|---|---|---|
+| `bench-salidas-dut` | `GET /api/dut_outputs/state`, `GET /api/dut_outputs/changes?since=<epoch>&until=<epoch>` | Reads the DUT's outputs through the MCP23017 at 0x22 (3.3 V side) and records every change with the bench clock |
+
+* `pi/dut_outputs.py`; config `/etc/rfc2217/dut_outputs.json` (installed
+  **disabled**): bus, address, `poll_ms` (1–100, default 5) and the named pins
+  (`in1`, `in2`, `rele`, `zumbador`, `led_rojo`, `led_verde` in the example),
+  each optionally `active_low`.
+* The expander only listens: at start-up all 16 pins are written as inputs with
+  the pull-ups off; nothing else is ever written. Polled every `poll_ms`; the
+  first reading is the baseline. The last 20 000 changes are kept (`dropped`
+  counts what fell off); read errors are counted in `errors`.
+* The capability is reported only with a valid enabled config and an expander
+  that answered its set-up. Host tests: `pytest/host/test_dut_outputs.py`.
 
 ## Install on the Pi
 

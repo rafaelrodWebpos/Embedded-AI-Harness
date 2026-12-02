@@ -1,0 +1,14 @@
+{
+  "enabled": false,
+  "bus": 1,
+  "address": 34,
+  "poll_ms": 5,
+  "outputs": [
+    {"name": "in1", "pin": 0},
+    {"name": "in2", "pin": 1},
+    {"name": "rele", "pin": 2},
+    {"name": "zumbador", "pin": 3},
+    {"name": "led_rojo", "pin": 4},
+    {"name": "led_verde", "pin": 5}
+  ]
+}
