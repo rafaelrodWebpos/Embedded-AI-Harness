@@ -28,6 +28,7 @@ class FakeBus:
 
     def write_i2c_block_data(self, addr, reg, data):
         if self.fail_at is not None and len(self.log) == self.fail_at:
+            self.fail_at = None                                       # one NACK, then the bus answers
             raise OSError("nack")
         self.log.append((addr, reg, list(data)))
 
@@ -66,6 +67,7 @@ def test_disabled_or_absent_is_none(tmp_path):
     {"loops": [_loop(1, 0x20, 0), _loop(2, 0x20, 2)]},             # pin shared between loops
     {"loops": [_loop(1), _loop(1, 0x21)]},                         # loop twice
     {"loops": [{**_loop(1), "short": None}]},
+    {"reset_state": []}, {"loops": 5}, {"loops": {"1": _loop(1)}},
 ])
 def test_bad_config_refused(over):
     with pytest.raises(st.StimConfigError):
@@ -134,10 +136,12 @@ def test_api_routes():
     bus = FakeBus()
     sw = st.Switches(cfg, bus_factory=lambda n: bus)
     sw.start()
-    code, body = st.api("POST", "/api/stim/loop", lambda: {"loop": 5, "state": "corto"}, sw)
+    code, body, line = st.api("POST", "/api/stim/loop", lambda: {"loop": 5, "state": "corto"}, sw)
     assert code == 200 and body["loops"][2]["state"] == "corto"
+    assert line == "stimulus loop 5: seca -> corto"
     for bad in [{"loop": 3, "state": "seca"}, {"loop": True, "state": "seca"}, {"loop": 1, "state": "wet"},
-                {"loop": "1", "state": "seca"}, None, []]:
+                {"loop": "1", "state": "seca"}, None, [],
+                {"loop": 1, "state": [1]}, {"loop": 1, "state": {}}, {"loop": [1], "state": "seca"}]:
         assert st.api("POST", "/api/stim/loop", lambda b=bad: b, sw)[0] == 400
 
     def bad_json():
@@ -147,13 +151,60 @@ def test_api_routes():
     assert st.api("POST", "/api/stim/reset", None, sw)[1]["loops"][2]["state"] == "seca"
     assert st.api("GET", "/api/stim/other", None, sw)[0] == 404
     bus.fail_at = len(bus.log)
-    assert st.api("POST", "/api/stim/reset", None, sw)[0] == 502
+    code, body, line = st.api("POST", "/api/stim/reset", None, sw)
+    assert code == 502 and not body["ok"] and line.startswith("stimulus reset failed")
+
+
+def test_failed_write_leaves_shadow_and_states_on_hardware_truth():
+    cfg = _cfg()
+    bus = FakeBus()
+    sw = st.Switches(cfg, bus_factory=lambda n: bus)
+    sw.start()
+    bus.fail_at = len(bus.log)
+    with pytest.raises(OSError):
+        sw.set_loop(1, "corto")
+    bus.fail_at = None
+    sw.set_loop(2, "mojada")
+    assert _word(bus.log[-1][2]) == 0b011001                      # loop 1 still seca on the wire
+    assert [s["state"] for s in sw.status()["loops"]] == ["seca", "mojada", "seca"]
+
+
+def test_reset_failure_on_second_expander_reports_the_first():
+    cfg = _cfg()
+    bus = FakeBus()
+    sw = st.Switches(cfg, bus_factory=lambda n: bus)
+    sw.start()
+    sw.set_loop(1, "corto")
+    sw.set_loop(5, "abierta")
+    bus.fail_at = len(bus.log) + 1                                # 0x20 answers, 0x21 does not
+    with pytest.raises(OSError):
+        sw.reset()
+    assert [s["state"] for s in sw.status()["loops"]] == ["seca", "seca", "abierta"]
+
+
+def test_start_failure_on_second_expander_turns_the_first_off():
+    cfg = _cfg()
+    bus = FakeBus(fail_at=2)                                      # 0x20 OLAT+IODIR ok, 0x21 OLAT fails
+    sw = st.Switches(cfg, bus_factory=lambda n: bus)
+    with pytest.raises(OSError):
+        sw.start()
+    assert bus.log[2:] == [(0x20, st.OLATA, [0, 0]), (0x20, st.IODIRA, [0xFF, 0xFF]),
+                           (0x21, st.OLATA, [0, 0]), (0x21, st.IODIRA, [0xFF, 0xFF])]   # the failed one too
+    assert bus.closed
+
+
+def test_all_off_tries_every_expander():
+    cfg = _cfg()
+    bus = FakeBus(fail_at=0)
+    assert st.all_off(cfg, bus_factory=lambda n: bus) == [0x20]
+    assert bus.log == [(0x21, st.OLATA, [0, 0]), (0x21, st.IODIRA, [0xFF, 0xFF])]
+    assert bus.closed
 
 
 def test_all_off_drives_low_then_inputs():
     cfg = _cfg()
     bus = FakeBus()
-    st.all_off(cfg, bus_factory=lambda n: bus)
+    assert st.all_off(cfg, bus_factory=lambda n: bus) == []
     assert bus.log == [(0x20, st.OLATA, [0, 0]), (0x20, st.IODIRA, [0xFF, 0xFF]),
                        (0x21, st.OLATA, [0, 0]), (0x21, st.IODIRA, [0xFF, 0xFF])]
     assert bus.closed

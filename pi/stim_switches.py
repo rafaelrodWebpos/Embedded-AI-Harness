@@ -73,11 +73,14 @@ def parse_config(data):
     if isinstance(bus, bool) or not isinstance(bus, int) or bus < 0:
         raise StimConfigError("bus must be a non-negative integer")
     reset_state = data.get("reset_state", "seca")
-    if reset_state not in LOOP_STATES:
+    if not isinstance(reset_state, str) or reset_state not in LOOP_STATES:
         raise StimConfigError(f"reset_state must be one of {sorted(LOOP_STATES)}")
     loops = {}
     used = set()
-    for item in data.get("loops") or []:
+    items = data.get("loops") or []
+    if not isinstance(items, list):
+        raise StimConfigError("loops must be a list")
+    for item in items:
         if not isinstance(item, dict):
             raise StimConfigError("each loop must be an object")
         n = _int(item.get("loop"), "loop", LOOPS.start, LOOPS.stop - 1)
@@ -137,7 +140,7 @@ def parse_loop_request(body, config):
     if isinstance(n, bool) or not isinstance(n, int) or n not in config["loops"]:
         raise ValueError(f"loop must be one of {sorted(config['loops'])}")
     state = body.get("state")
-    if state not in LOOP_STATES:
+    if not isinstance(state, str) or state not in LOOP_STATES:
         raise ValueError(f"state must be one of {sorted(LOOP_STATES)}")
     return n, state
 
@@ -162,47 +165,69 @@ class Switches:
         if close:
             close()
 
-    def _write_olat(self, addr):
-        w = self._olat[addr]
-        self._bus.write_i2c_block_data(addr, OLATA, [w & 0xFF, w >> 8])
+    def _write_olat(self, addr, word):
+        self._bus.write_i2c_block_data(addr, OLATA, [word & 0xFF, word >> 8])
 
-    def _apply(self, loop, state):
-        addr, mask, value = loop_bits(self.config, loop, state)
-        self._olat[addr] = (self._olat[addr] & ~mask) | value
-        self._write_olat(addr)
-        self.states[loop] = state
+    def _plan(self, loops, state):
+        """{address: new latch word} with `loops` in `state`; nothing written yet."""
+        new = dict(self._olat)
+        for n in loops:
+            addr, mask, value = loop_bits(self.config, n, state)
+            new[addr] = (new[addr] & ~mask) | value
+        return new
+
+    def _commit(self, addr, word):
+        """Write one expander's latch; the shadow and the loop states follow only
+        what the expander acknowledged."""
+        self._write_olat(addr, word)
+        self._olat[addr] = word
+        for n, lp in self.config["loops"].items():
+            if lp["address"] == addr:
+                self.states[n] = self._decode(n)
+
+    def _decode(self, n):
+        lp = self.config["loops"][n]
+        bits = tuple((self._olat[lp["address"]] >> lp[r]) & 1 for r in ROLES)
+        for name, b in LOOP_STATES.items():
+            if b == bits:
+                return name
+        return None
 
     def start(self):
-        """Latch the reset state, then make only the configured pins outputs."""
+        """Latch the reset state, then make only the configured pins outputs.
+        On any failure the expanders already touched go back to all-off inputs."""
         with self._lock:
+            new = self._plan(self.config["loops"], self.config["reset_state"])
+            touched = []
             try:
-                for n in self.config["loops"]:
-                    addr, mask, value = loop_bits(self.config, n, self.config["reset_state"])
-                    self._olat[addr] = (self._olat[addr] & ~mask) | value
                 for addr, mask in self._masks.items():
-                    self._write_olat(addr)
+                    touched.append(addr)
+                    self._write_olat(addr, new[addr])
                     iodir = ~mask & 0xFFFF            # 1 = input
                     self._bus.write_i2c_block_data(addr, IODIRA, [iodir & 0xFF, iodir >> 8])
             except Exception:
+                for addr in touched:
+                    _off(self._bus, addr)
                 self.close()
                 raise
+            self._olat = new
             for n in self.config["loops"]:
                 self.states[n] = self.config["reset_state"]
 
     def set_loop(self, loop, state):
+        """One OLAT write; returns the loop's previous state."""
         with self._lock:
-            self._apply(loop, state)
+            before = self.states[loop]
+            addr = self.config["loops"][loop]["address"]
+            self._commit(addr, self._plan([loop], state)[addr])
+            return before
 
     def reset(self):
         """Every loop to reset_state: one OLAT transfer per expander."""
         with self._lock:
-            for n in self.config["loops"]:
-                addr, mask, value = loop_bits(self.config, n, self.config["reset_state"])
-                self._olat[addr] = (self._olat[addr] & ~mask) | value
+            new = self._plan(self.config["loops"], self.config["reset_state"])
             for addr in self._masks:
-                self._write_olat(addr)
-            for n in self.config["loops"]:
-                self.states[n] = self.config["reset_state"]
+                self._commit(addr, new[addr])
 
     def status(self):
         with self._lock:
@@ -213,36 +238,56 @@ class Switches:
 
 
 def api(method, path, read_body, switches):
-    """The stimulus routes, for the portal: (http_status, response body).
-    `read_body()` returns the parsed JSON body (ValueError on bad JSON)."""
+    """The stimulus routes, for the portal: (http_status, response body, log line
+    or None). `read_body()` returns the parsed JSON body (ValueError on bad JSON)."""
     if switches is None:
-        return 501, {"ok": False, "error": "bench-lazos-fuga not available"}
+        return 501, {"ok": False, "error": "bench-lazos-fuga not available"}, None
     if method == "GET" and path == "/api/stim/loops":
-        return 200, {"ok": True, **switches.status()}
+        return 200, {"ok": True, **switches.status()}, None
     if method == "POST" and path == "/api/stim/loop":
         try:
             n, state = parse_loop_request(read_body(), switches.config)
         except ValueError as e:
-            return 400, {"ok": False, "error": str(e)}
-        action = lambda: switches.set_loop(n, state)   # noqa: E731
+            return 400, {"ok": False, "error": str(e)}, f"stimulus loop refused: {e}"
+        what = f"loop {n} -> {state}"
+        action = lambda: f"loop {n}: {switches.set_loop(n, state)} -> {state}"   # noqa: E731
     elif method == "POST" and path == "/api/stim/reset":
-        action = switches.reset
+        what = "reset"
+        action = lambda: (switches.reset(), f"reset: every loop {switches.config['reset_state']}")[1]  # noqa: E731
     else:
-        return 404, {"ok": False, "error": "not found"}
+        return 404, {"ok": False, "error": "not found"}, None
     try:
-        action()
+        line = action()
     except Exception as e:
-        return 502, {"ok": False, "error": f"switch write failed: {e}"}
-    return 200, {"ok": True, **switches.status()}
+        return 502, {"ok": False, "error": f"switch write failed: {e}", **switches.status()}, \
+            f"stimulus {what} failed: {e}"
+    return 200, {"ok": True, **switches.status()}, f"stimulus {line}"
+
+
+def _off(bus, addr):
+    """Best effort: latch low, then every pin an input."""
+    for reg in (OLATA, IODIRA):
+        try:
+            bus.write_i2c_block_data(addr, reg, [0, 0] if reg == OLATA else [0xFF, 0xFF])
+        except Exception:
+            pass
 
 
 def all_off(config, bus_factory=None):
-    """Way back: every configured pin low and back to input (all loops abierta)."""
+    """Way back: every configured pin low and back to input (all loops abierta).
+    Every expander is tried even if one does not answer; returns the ones that failed."""
     sw = Switches(config, bus_factory)
-    for addr in output_masks(config):
-        sw._bus.write_i2c_block_data(addr, OLATA, [0, 0])
-        sw._bus.write_i2c_block_data(addr, IODIRA, [0xFF, 0xFF])
-    sw.close()
+    failed = []
+    try:
+        for addr in output_masks(config):
+            try:
+                sw._bus.write_i2c_block_data(addr, OLATA, [0, 0])
+                sw._bus.write_i2c_block_data(addr, IODIRA, [0xFF, 0xFF])
+            except Exception:
+                failed.append(addr)
+    finally:
+        sw.close()
+    return failed
 
 
 if __name__ == "__main__":
@@ -253,5 +298,7 @@ if __name__ == "__main__":
     if cfg is None:
         print("stimulus switches not enabled: nothing to do")
     else:
-        all_off(cfg)
+        bad = all_off(cfg)
+        if bad:
+            sys.exit("stimulus switches: no answer from " + ", ".join(f"0x{a:02x}" for a in bad))
         print("stimulus switches: all off, pins back to inputs")

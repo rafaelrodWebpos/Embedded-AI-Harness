@@ -2858,7 +2858,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             status, body = dut_outputs.api_get(path, parse_qs(parsed.query), DUT_OUTPUTS)
             self._send_json(body, status)
         elif path == "/api/stim/loops":
-            status, body = stim_switches.api("GET", path, None, STIM)
+            status, body, _ = stim_switches.api("GET", path, None, STIM)
             self._send_json(body, status)
         elif path == "/api/dac/status":
             if DAC is None:
@@ -2945,10 +2945,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             CAPTURE.stop()
             self._send_json({"ok": True, **CAPTURE.result()})
         elif path in ("/api/stim/loop", "/api/stim/reset"):
-            status, body = stim_switches.api("POST", path, self._read_json, STIM)
-            if status == 200:
-                log_activity(f"stimulus {path.rsplit('/', 1)[1]}: "
-                             + ", ".join(f"{x['loop']}={x['state']}" for x in body["loops"]), "stim")
+            status, body, line = stim_switches.api("POST", path, self._read_json, STIM)
+            if line:
+                log_activity(line, "stim")
             self._send_json(body, status)
         elif path == "/api/dac/set":
             self._handle_dac_set()

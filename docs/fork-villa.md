@@ -223,7 +223,8 @@ ip_forward restored, closed state on failure).
   `mojada` band 0.05–0.40; FR-SON-01 asks for 3 kΩ) and **short** (on → `corto`).
   `seca` = series on; `mojada` = series + wet; `corto` = series + short.
 * CD4066 on-resistance: 125–270 Ω typical at 5 V, up to ~500 Ω worst case.
-  `mojada` stays inside its band (≈ 0.245 at 500 Ω); `corto` at 500 Ω gives
+  `mojada` stays inside its band (≈ 0.27 with 500 Ω in both the series and
+  the wet switch); `corto` at 500 Ω gives
   0.048, close to the 0.05 edge — measure Ron when the parts arrive.
 * A loop's three switches sit on one expander and its new state goes out in one
   OLAT write; `reset` writes each expander once. At start-up the latch is set to
