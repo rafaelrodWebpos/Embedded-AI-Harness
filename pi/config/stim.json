@@ -1,0 +1,15 @@
+{
+  "enabled": false,
+  "bus": 1,
+  "reset_state": "seca",
+  "loops": [
+    {"loop": 1, "address": 32, "series": 0, "wet": 1, "short": 2},
+    {"loop": 2, "address": 32, "series": 3, "wet": 4, "short": 5},
+    {"loop": 3, "address": 32, "series": 6, "wet": 7, "short": 8},
+    {"loop": 4, "address": 32, "series": 9, "wet": 10, "short": 11},
+    {"loop": 5, "address": 33, "series": 0, "wet": 1, "short": 2},
+    {"loop": 6, "address": 33, "series": 3, "wet": 4, "short": 5},
+    {"loop": 7, "address": 33, "series": 6, "wet": 7, "short": 8},
+    {"loop": 8, "address": 33, "series": 9, "wet": 10, "short": 11}
+  ]
+}

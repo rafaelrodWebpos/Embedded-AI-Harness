@@ -1,0 +1,159 @@
+"""villa-3 (CR-TB-16): bench-lazos-fuga pure logic — config, switch bits, start order, routes."""
+import json
+import pathlib
+
+import pytest
+
+import stim_switches as st
+
+EXAMPLE = pathlib.Path(__file__).resolve().parents[2] / "pi" / "config" / "stim.json"
+
+
+def _loop(n, addr=0x20, base=0):
+    return {"loop": n, "address": addr, "series": base, "wet": base + 1, "short": base + 2}
+
+
+def _cfg(**over):
+    data = {"enabled": True, "bus": 1,
+            "loops": [_loop(1, 0x20, 0), _loop(2, 0x20, 3), _loop(5, 0x21, 9)]}
+    data.update(over)
+    return st.parse_config(data)
+
+
+class FakeBus:
+    def __init__(self, fail_at=None):
+        self.log = []
+        self.fail_at = fail_at
+        self.closed = False
+
+    def write_i2c_block_data(self, addr, reg, data):
+        if self.fail_at is not None and len(self.log) == self.fail_at:
+            raise OSError("nack")
+        self.log.append((addr, reg, list(data)))
+
+    def close(self):
+        self.closed = True
+
+
+def _word(data):
+    return data[0] | data[1] << 8
+
+
+def test_shipped_example_is_valid_and_disabled():
+    data = json.loads(EXAMPLE.read_text())
+    assert data["enabled"] is False
+    cfg = st.parse_config({**data, "enabled": True})
+    assert sorted(cfg["loops"]) == list(range(1, 9))
+    assert cfg["reset_state"] == "seca"
+    assert {lp["address"] for n, lp in cfg["loops"].items() if n <= 4} == {0x20}   # owner's map
+    assert {lp["address"] for n, lp in cfg["loops"].items() if n > 4} == {0x21}
+    assert st.output_masks(cfg) == {0x20: 0x0FFF, 0x21: 0x0FFF}                     # 12 switches each
+
+
+def test_disabled_or_absent_is_none(tmp_path):
+    assert st.parse_config({"enabled": False}) is None
+    assert st.load_config(tmp_path / "none.json") is None
+
+
+@pytest.mark.parametrize("over", [
+    {"bus": -1}, {"bus": True}, {"reset_state": "mojada!"},
+    {"loops": []},
+    {"loops": [_loop(0)]}, {"loops": [_loop(9)]}, {"loops": [{**_loop(1), "loop": True}]},
+    {"loops": [_loop(1, 0x22)]},                                   # DUT-outputs expander: never driven
+    {"loops": [_loop(1, 0x60)]},
+    {"loops": [_loop(1, 0x20, 14)]},                               # short pin 16
+    {"loops": [{**_loop(1), "wet": 0}]},                           # same pin twice in a loop
+    {"loops": [_loop(1, 0x20, 0), _loop(2, 0x20, 2)]},             # pin shared between loops
+    {"loops": [_loop(1), _loop(1, 0x21)]},                         # loop twice
+    {"loops": [{**_loop(1), "short": None}]},
+])
+def test_bad_config_refused(over):
+    with pytest.raises(st.StimConfigError):
+        _cfg(**over)
+
+
+def test_same_pin_on_other_expander_is_fine():
+    cfg = _cfg(loops=[_loop(1, 0x20, 0), _loop(2, 0x21, 0)])
+    assert st.output_masks(cfg) == {0x20: 0b111, 0x21: 0b111}
+
+
+@pytest.mark.parametrize("state, bits", [
+    ("seca", 0b001), ("mojada", 0b011), ("abierta", 0b000), ("corto", 0b101),
+])
+def test_loop_bits_truth_table(state, bits):
+    cfg = _cfg()
+    assert st.loop_bits(cfg, 2, state) == (0x20, 0b111 << 3, bits << 3)
+    assert st.loop_bits(cfg, 5, state) == (0x21, 0b111 << 9, bits << 9)
+
+
+def test_start_latches_reset_state_before_making_outputs():
+    cfg = _cfg()
+    bus = FakeBus()
+    sw = st.Switches(cfg, bus_factory=lambda n: bus)
+    sw.start()
+    by_addr = {}
+    for addr, reg, data in bus.log:
+        by_addr.setdefault(addr, []).append((reg, _word(data)))
+    # per expander: OLAT first (every loop seca), then IODIR with only the used pins as outputs
+    assert by_addr[0x20] == [(st.OLATA, 0b001001), (st.IODIRA, 0xFFFF & ~0b111111)]
+    assert by_addr[0x21] == [(st.OLATA, 0b001 << 9), (st.IODIRA, 0xFFFF & ~(0b111 << 9))]
+    assert set(by_addr) == {0x20, 0x21}
+    assert all(s["state"] == "seca" for s in sw.status()["loops"])
+
+
+def test_start_failure_closes_bus_and_reports_nothing():
+    cfg = _cfg()
+    bus = FakeBus(fail_at=1)
+    sw = st.Switches(cfg, bus_factory=lambda n: bus)
+    with pytest.raises(OSError):
+        sw.start()
+    assert bus.closed
+    assert all(s["state"] is None for s in sw.status()["loops"])
+
+
+def test_set_loop_is_one_write_and_keeps_other_loops():
+    cfg = _cfg()
+    bus = FakeBus()
+    sw = st.Switches(cfg, bus_factory=lambda n: bus)
+    sw.start()
+    n = len(bus.log)
+    sw.set_loop(2, "mojada")
+    assert bus.log[n:] == [(0x20, st.OLATA, [0b011001, 0])]       # loop 1 still seca, one transfer
+    sw.set_loop(1, "corto")
+    assert _word(bus.log[-1][2]) == 0b011101
+    sw.set_loop(1, "abierta")
+    assert _word(bus.log[-1][2]) == 0b011000
+    assert [s["state"] for s in sw.status()["loops"]] == ["abierta", "mojada", "seca"]
+    sw.reset()
+    assert [(a, _word(d)) for a, _, d in bus.log[n + 3:]] == [(0x20, 0b001001), (0x21, 0b001 << 9)]   # one per expander
+
+
+def test_api_routes():
+    assert st.api("GET", "/api/stim/loops", None, None)[0] == 501
+    cfg = _cfg()
+    bus = FakeBus()
+    sw = st.Switches(cfg, bus_factory=lambda n: bus)
+    sw.start()
+    code, body = st.api("POST", "/api/stim/loop", lambda: {"loop": 5, "state": "corto"}, sw)
+    assert code == 200 and body["loops"][2]["state"] == "corto"
+    for bad in [{"loop": 3, "state": "seca"}, {"loop": True, "state": "seca"}, {"loop": 1, "state": "wet"},
+                {"loop": "1", "state": "seca"}, None, []]:
+        assert st.api("POST", "/api/stim/loop", lambda b=bad: b, sw)[0] == 400
+
+    def bad_json():
+        raise json.JSONDecodeError("x", "", 0)
+    assert st.api("POST", "/api/stim/loop", bad_json, sw)[0] == 400
+    assert st.api("GET", "/api/stim/loops", None, sw)[1]["loops"][2]["state"] == "corto"
+    assert st.api("POST", "/api/stim/reset", None, sw)[1]["loops"][2]["state"] == "seca"
+    assert st.api("GET", "/api/stim/other", None, sw)[0] == 404
+    bus.fail_at = len(bus.log)
+    assert st.api("POST", "/api/stim/reset", None, sw)[0] == 502
+
+
+def test_all_off_drives_low_then_inputs():
+    cfg = _cfg()
+    bus = FakeBus()
+    st.all_off(cfg, bus_factory=lambda n: bus)
+    assert bus.log == [(0x20, st.OLATA, [0, 0]), (0x20, st.IODIRA, [0xFF, 0xFF]),
+                       (0x21, st.OLATA, [0, 0]), (0x21, st.IODIRA, [0xFF, 0xFF])]
+    assert bus.closed

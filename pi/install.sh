@@ -146,6 +146,7 @@ cp "$SCRIPT_DIR/dns_override.py"            /usr/local/bin/dns_override.py
 cp "$SCRIPT_DIR/capture_controller.py"      /usr/local/bin/capture_controller.py
 cp "$SCRIPT_DIR/dac_mcp4728.py"             /usr/local/bin/dac_mcp4728.py
 cp "$SCRIPT_DIR/dut_outputs.py"             /usr/local/bin/dut_outputs.py
+cp "$SCRIPT_DIR/stim_switches.py"           /usr/local/bin/stim_switches.py
 cp "$SCRIPT_DIR/api_auth.py"                /usr/local/bin/api_auth.py
 cp "$SCRIPT_DIR/run_dir.py"                 /usr/local/bin/run_dir.py
 cp "$SCRIPT_DIR/multipart_body.py"          /usr/local/bin/multipart_body.py
@@ -276,6 +277,11 @@ fi
 if [ ! -f /etc/rfc2217/dut_outputs.json ]; then
     echo "Installing default DUT-outputs config (disabled; CR-TB-22)..."
     cp "$SCRIPT_DIR/config/dut_outputs.json" /etc/rfc2217/dut_outputs.json
+fi
+
+if [ ! -f /etc/rfc2217/stim.json ]; then
+    echo "Installing default stimulus-switch config (disabled; CR-TB-16)..."
+    cp "$SCRIPT_DIR/config/stim.json" /etc/rfc2217/stim.json
 fi
 
 if [ ! -f /etc/rfc2217/dac.json ]; then
