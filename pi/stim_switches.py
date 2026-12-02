@@ -57,7 +57,7 @@ Safety:
   the node's normal state) and every limit to `real`. The output latch is written before the direction
   register, so no pin is ever driven with a stale level.
 * After a power cut the MCP23017 pins are inputs until the portal starts: the
-  CD4066 control lines need pull-downs on the board (all switches off = every
+  CD4066 control lines need 10 kΩ pull-downs on the board (all switches off = every
   loop `abierta`, every limit `cortado`). If the portal stops or crashes, the
   expanders keep driving their last state; the way back turns them off.
 * The shadow of each latch follows only acknowledged writes; a write whose ACK

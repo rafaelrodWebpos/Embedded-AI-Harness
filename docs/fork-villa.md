@@ -184,6 +184,13 @@ ip_forward restored, closed state on failure).
   address (MCP23017 range 0x20–0x27, MCP4728 0x60–0x67); the four MCP23017s (0x20, 0x21, 0x22, 0x23) must
   have their A0–A2 pins strapped as above. The DAC's pull-ups are measured by the
   owner on arrival; with the level shifter, 5 V on the DAC side is correct.
+
+  **Board requirement (owner, 2026-12-02):** a 10 kΩ pull-down to GND on every
+  CD4066 control input (31 resistors, one per switch, next to the CD4066). After
+  a power cut the MCP23017 pins are inputs until the portal starts; the
+  pull-downs keep every switch off (loops `abierta`, limits `cortado`, inputs
+  `abierto`) instead of floating. With 5 V on an output a 10 kΩ load draws
+  0.5 mA, well inside the MCP23017's 25 mA per pin.
 * Writes are serialised (one lock per DAC); after a power cycle the outputs are
   whatever the DAC's EEPROM holds (0 V from the factory) until the portal starts —
   check that once on a second-hand board.
@@ -231,7 +238,7 @@ ip_forward restored, closed state on failure).
   `reset_state` before the direction register, and only the configured pins
   become outputs. 0x22 (the DUT-outputs expander) is refused.
 * After a power cut the MCP23017 pins are inputs until the portal starts: the
-  CD4066 control inputs need pull-downs on the board (all off = every loop
+  CD4066 control inputs need the 10 kΩ pull-downs (board requirement above; all off = every loop
   `abierta`). If the portal stops or crashes the expanders keep their last
   state; the way back turns them off.
 * Way back: `stim_switches.py --off` drives every configured pin low and returns
