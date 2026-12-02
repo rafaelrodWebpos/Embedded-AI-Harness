@@ -41,8 +41,8 @@ node (water / no water, mains present / absent) is wiring: each input's
 
 API: `GET /api/stim/inputs`, `POST /api/stim/input {"input": ..., "state":
 "cerrado"|"abierto"}`, `POST /api/stim/pulse {"input": ..., "ms": 10-60000}`
-(closes the contact for `ms`, then back to its idle state; one pulse at a time
-per input, 409 while one runs).
+(the opposite of the input's idle state for `ms`, then back to idle; one pulse
+at a time per input, 409 while one runs; setting the input ends its pulse).
 
 `POST /api/stim/reset`: every loop back to `reset_state`, every limit to `real`,
 every input to its `reset` (a running pulse ends there too).
@@ -321,9 +321,12 @@ class Switches:
                 self.states[(kind, n)] = state
 
     def set(self, kind, n, state):
-        """One OLAT write; returns the channel's previous state."""
+        """One OLAT write; returns the channel's previous state. Setting an input
+        ends a pulse running on it (its timer then writes nothing)."""
         with self._lock:
             before = self.states[(kind, n)]
+            if kind == "input":
+                self._pulses.pop(n, None)
             addr = self.config[KINDS[kind][0]][n]["address"]
             self._commit(addr, self._plan([(kind, n, state)])[addr])
             return before
@@ -340,19 +343,27 @@ class Switches:
                 self._commit(addr, new[addr])
 
     def pulse(self, n, ms, timer=threading.Timer):
-        """Close input `n` now and back to its idle state after `ms`.
-        Returns False (nothing written) while a pulse already runs on it."""
+        """Input `n` to the opposite of its idle state now, back to idle after `ms`
+        (button: a press; mains with idle `cerrado`: a timed cut). Returns the
+        pulse state, or None (nothing written) while a pulse already runs on it."""
         with self._lock:
             if n in self._pulses:
-                return False
+                return None
+            idle = self.config["inputs"][n]["reset"]
+            state = "abierto" if idle == "cerrado" else "cerrado"
             addr = self.config["inputs"][n]["address"]
-            self._commit(addr, self._plan([("input", n, "cerrado")])[addr])
+            self._commit(addr, self._plan([("input", n, state)])[addr])
             self._gen += 1
             gen = self._pulses[n] = self._gen
-        t = timer(ms / 1000.0, self._end_pulse, (n, gen))
-        t.daemon = True
-        t.start()
-        return True
+            try:
+                t = timer(ms / 1000.0, self._end_pulse, (n, gen))
+                t.daemon = True
+                t.start()
+            except Exception:
+                del self._pulses[n]          # no timer: back to idle now, not stuck in 409
+                self._commit(addr, self._plan([("input", n, idle)])[addr])
+                raise
+        return state
 
     def _end_pulse(self, n, gen):
         with self._lock:
@@ -413,13 +424,14 @@ def api(method, path, read_body, switches):
         except ValueError as e:
             return 400, {"ok": False, "error": str(e)}, f"stimulus pulse refused: {e}"
         try:
-            started = switches.pulse(n, ms)
+            state = switches.pulse(n, ms)
         except Exception as e:
-            return 502, {"ok": False, "error": f"switch write failed: {e}", **switches.status()}, \
+            return 502, {"ok": False, "error": f"pulse failed: {e}", **switches.status()}, \
                 f"stimulus pulse {n} {ms} ms failed: {e}"
-        if not started:
-            return 409, {"ok": False, "error": f"a pulse is already running on {n}"}, None
-        return 200, {"ok": True, **switches.status()}, f"stimulus pulse {n}: cerrado for {ms} ms"
+        if state is None:
+            return 409, {"ok": False, "error": f"a pulse is already running on {n}", **switches.status()}, \
+                f"stimulus pulse {n} refused: one already running"
+        return 200, {"ok": True, **switches.status()}, f"stimulus pulse {n}: {state} for {ms} ms"
     if method == "POST" and kind:
         try:
             n, state = parse_request(kind, read_body(), switches.config)

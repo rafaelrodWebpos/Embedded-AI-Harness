@@ -271,9 +271,12 @@ ip_forward restored, closed state on failure).
   idle state: `abierto` by default; `red` = `cerrado` in the example, mains
   present). What `cerrado` means for the node is wiring; the agua bench helper
   maps «con agua», «red presente» onto these states.
-* `pulse`: closes the contact, answers at once, and a timer puts the input back
-  to its `reset` after `ms` (409 while a pulse runs on that input; `reset` ends
-  it). Timing is the Pi's timer plus one I²C write (a few ms): fine for the
+* `pulse`: the opposite of the input's idle state (button: a press; `red` with
+  idle `cerrado`: a timed mains cut), answers at once, and a timer puts the
+  input back to its `reset` after `ms` (409 while a pulse runs on that input;
+  `reset` or setting the input ends it). If a reset write fails, a pulse it
+  ended stays where it was (the state shows it); if the portal stops mid-pulse
+  the latch keeps the pulse state until the next start-up or the way back. Timing is the Pi's timer plus one I²C write (a few ms): fine for the
   ≥ 3 s long press, not a timing reference. A pulse end the expander did not
   acknowledge is counted in `pulse_errors` and the state shows the truth.
 * After a power cut, before the portal starts, the pull-downs leave every input

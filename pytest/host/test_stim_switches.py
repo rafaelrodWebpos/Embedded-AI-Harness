@@ -342,10 +342,10 @@ def test_pulse_closes_then_returns_to_idle():
     bus = FakeBus()
     sw = st.Switches(_icfg(), bus_factory=lambda n: bus)
     sw.start()
-    assert sw.pulse("boton", 3000, timer=FakeTimer) is True
+    assert sw.pulse("boton", 3000, timer=FakeTimer) == "cerrado"
     assert _word(bus.log[-1][2]) == 0b1100000                       # boton closed, red still closed
     assert sw.status()["pulsing"] == ["boton"]
-    assert sw.pulse("boton", 50, timer=FakeTimer) is False          # one at a time
+    assert sw.pulse("boton", 50, timer=FakeTimer) is None           # one at a time
     n = len(bus.log)
     assert FakeTimer.fire() == 3.0
     assert bus.log[n:] == [(0x23, st.OLATA, [0b0100000, 0])]       # back to idle, one write
@@ -362,7 +362,60 @@ def test_reset_ends_a_running_pulse():
     n = len(bus.log)
     FakeTimer.fire()                                                # stale timer: nothing written
     assert len(bus.log) == n and sw.status()["pulsing"] == []
-    assert sw.pulse("boton", 100, timer=FakeTimer) is True
+    assert sw.pulse("boton", 100, timer=FakeTimer) == "cerrado"
+
+
+def test_stale_timer_does_not_end_a_newer_pulse():
+    FakeTimer.pending = []
+    bus = FakeBus()
+    sw = st.Switches(_icfg(), bus_factory=lambda n: bus)
+    sw.start()
+    sw.pulse("boton", 100, timer=FakeTimer)
+    sw.reset()
+    sw.pulse("boton", 5000, timer=FakeTimer)
+    n = len(bus.log)
+    FakeTimer.fire()                                                # the old 100 ms timer
+    assert len(bus.log) == n and sw.status()["pulsing"] == ["boton"]
+    assert sw.status()["inputs"][0]["state"] == "cerrado"
+    FakeTimer.fire()                                                # the new one ends it
+    assert sw.status()["inputs"][0]["state"] == "abierto"
+
+
+def test_set_ends_the_running_pulse():
+    FakeTimer.pending = []
+    bus = FakeBus()
+    sw = st.Switches(_icfg(), bus_factory=lambda n: bus)
+    sw.start()
+    sw.pulse("boton", 5000, timer=FakeTimer)
+    sw.set("input", "boton", "cerrado")
+    assert sw.status()["pulsing"] == []
+    n = len(bus.log)
+    FakeTimer.fire()                                                # timer of the ended pulse
+    assert len(bus.log) == n and sw.status()["inputs"][0]["state"] == "cerrado"
+    assert sw.pulse("boton", 100, timer=FakeTimer) == "cerrado"     # not stuck in 409; always opposite of idle
+
+
+def test_pulse_on_idle_closed_input_is_a_timed_cut():
+    FakeTimer.pending = []
+    bus = FakeBus()
+    sw = st.Switches(_icfg(), bus_factory=lambda n: bus)
+    sw.start()
+    assert sw.pulse("red", 2000, timer=FakeTimer) == "abierto"
+    assert _word(bus.log[-1][2]) == 0
+    FakeTimer.fire()
+    assert _word(bus.log[-1][2]) == 0b0100000 and sw.status()["inputs"][2]["state"] == "cerrado"
+
+
+def test_pulse_timer_failure_goes_back_to_idle():
+    class NoThread(FakeTimer):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    bus = FakeBus()
+    sw = st.Switches(_icfg(), bus_factory=lambda n: bus)
+    sw.start()
+    with pytest.raises(RuntimeError):
+        sw.pulse("boton", 100, timer=NoThread)
+    assert sw.status()["pulsing"] == [] and _word(bus.log[-1][2]) == 0b0100000
 
 
 def test_pulse_end_failure_is_counted():
@@ -385,10 +438,13 @@ def test_pulse_route(monkeypatch):
     monkeypatch.setattr(sw, "pulse", lambda n, ms, _p=sw.pulse: _p(n, ms, timer=FakeTimer))
     code, body, line = st.api("POST", "/api/stim/pulse", lambda: {"input": "boton", "ms": 3000}, sw)
     assert code == 200 and line == "stimulus pulse boton: cerrado for 3000 ms" and body["pulsing"] == ["boton"]
-    assert st.api("POST", "/api/stim/pulse", lambda: {"input": "boton", "ms": 3000}, sw)[0] == 409
+    code, body, line = st.api("POST", "/api/stim/pulse", lambda: {"input": "boton", "ms": 3000}, sw)
+    assert code == 409 and body["pulsing"] == ["boton"] and "refused" in line
     for bad in [{"input": "boton", "ms": 9}, {"input": "boton", "ms": 60001}, {"input": "boton", "ms": 1.5},
                 {"input": "boton", "ms": True}, {"input": "sirena", "ms": 100}, {"input": ["boton"], "ms": 100}, None]:
         assert st.api("POST", "/api/stim/pulse", lambda b=bad: b, sw)[0] == 400
     bus.fail_at = len(bus.log)
     assert st.api("POST", "/api/stim/pulse", lambda: {"input": "flotador", "ms": 100}, sw)[0] == 502
+    assert sw.status()["pulsing"] == ["boton"]                      # the failed one is not stuck
+    assert st.api("POST", "/api/stim/pulse", lambda: {"input": "flotador", "ms": 100}, sw)[0] == 200
     assert st.api("POST", "/api/stim/pulse", lambda: {"input": "boton", "ms": 100}, None)[0] == 501
