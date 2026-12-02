@@ -135,7 +135,7 @@ ip_forward restored, closed state on failure).
 
 | Capability (villa-3) | API | What it does |
 |---|---|---|
-| `bench-dac` | `GET /api/dac/status`, `POST /api/dac/set` `{"channel": 0-3, "volts": x}`, `POST /api/dac/reset` | Programmable voltages from a generic MCP4728 4-channel DAC on the Pi's I²C (VDD reference, 12 bits) |
+| `bench-dac` | `GET /api/dac/status`, `POST /api/dac/set` `{"channel": 0-3, "volts": x}`, `POST /api/dac/reset` | Programmable voltages from a generic MCP4728 4-channel DAC on the Pi's I²C (12 bits; per channel VDD or internal 4.096 V reference) |
 
 * `pi/dac_mcp4728.py`; config `/etc/rfc2217/dac.json` (installed **disabled** from
   `pi/config/dac.json`). What each channel drives and its `max_v` are bench wiring
@@ -143,6 +143,10 @@ ip_forward restored, closed state on failure).
   0–5 V, battery-voltage input, loop reference through an MCP6002 follower at 3.3 V).
 * Only configured channels can be set; a value above `max_v` or below 0 is refused
   (400), never clamped. Rounding to a DAC code never goes above `max_v`.
+* Accuracy: a `vdd` channel is exactly as good as VDD (write the measured 5 V rail
+  in `vdd_v`; the 0–5 V pressure channel needs it). Every channel that feeds a
+  3.3 V circuit uses `"reference": "internal"` (2.048 V × 2, independent of VDD,
+  max 4.096 V), so `max_v` does not move with the 5 V rail.
 * At portal start-up and on `POST /api/dac/reset` every configured channel goes to
   its `default_v` and the others to 0 V. Only the volatile registers are written
   (no EEPROM). The capability is reported only if the config is valid and the DAC
@@ -152,7 +156,15 @@ ip_forward restored, closed state on failure).
 * Before connecting the DAC board (owner's conditions, CR-TB-20): measure the
   voltage of its I²C pull-ups (at 5 V it needs a level shifter or the pull-ups
   removed); no DAC output goes straight to a 3.3 V input (follower or divider).
-  The MCP4728 factory address 0x60 is also the Si5351's: they cannot share a bus.
+  The MCP4728 factory address 0x60 is also the Si5351's, and the signal generator
+  probes bus 1, 0x60 by default: the portal refuses the DAC on the signal
+  generator's bus and address. The example uses bus 3 (a second I²C bus on the
+  Pi, e.g. the `i2c-gpio` overlay — a Pi configuration change, owner's decision).
+  Without the overlay, a DAC wired to bus 1 would be driven by the signal
+  generator's writes: do not wire it there.
+* Writes are serialised (one lock per DAC); after a power cycle the outputs are
+  whatever the DAC's EEPROM holds (0 V from the factory) until the portal starts —
+  check that once on a second-hand board.
 * New dependency on the Pi: `smbus2` (already used by the signal generator).
 * Host tests: `pytest/host/test_dac_mcp4728.py` (frames against the datasheet,
   config and request checks, reset and zero plans with a fake bus).

@@ -73,6 +73,8 @@ restos=""
 [ -e /etc/rfc2217/api-token ] && restos="$restos /etc/rfc2217/api-token"
 [ -e /etc/rfc2217/mqtt-allow ] && restos="$restos /etc/rfc2217/mqtt-allow"
 [ -e /run/harness ] && restos="$restos /run/harness"
+[ -e /etc/rfc2217/dac.json ] && restos="$restos /etc/rfc2217/dac.json"
+[ -e /usr/local/bin/dac_mcp4728.py ] && restos="$restos /usr/local/bin/dac_mcp4728.py"
 echo "ficheros del fork que quedan:${restos:- ninguno}"
 if [ "$quedan" -ne 0 ] || [ -n "$restos" ] || [ -z "$info" ] || echo "$info" | grep -qE 'bench-ap-internet|bench-dns-override|bench-traffic-capture|bench-mqtt-auth|bench-dac'; then
     echo "VUELTA ATRÁS INCOMPLETA: revisar a mano"; exit 1

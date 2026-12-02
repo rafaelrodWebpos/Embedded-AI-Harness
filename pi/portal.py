@@ -6243,6 +6243,16 @@ def main():
     try:
         cfg = dac_mcp4728.load_config(DAC_CONFIG_FILE)
         if cfg is not None:
+            # the signal generator's effective config (its defaults when no file)
+            try:
+                import signal_generator
+                siggen = signal_generator._load_config()
+            except Exception:
+                siggen = None             # treated as its default (bus 1, 0x60)
+            if dac_mcp4728.si5351_conflict(cfg, siggen):
+                raise dac_mcp4728.DacConfigError(
+                    "dac.json and signalgen.json both use the same bus and address (0x60): "
+                    "move the DAC to another I2C bus or remove the Si5351 entry")
             dac = dac_mcp4728.Mcp4728(cfg)
             dac.reset()
             DAC = dac

@@ -57,6 +57,8 @@ def test_shipped_example_is_valid_and_disabled():
     assert data["enabled"] is False
     cfg = dac.parse_config({**data, "enabled": True})
     assert cfg["channels"][2]["max_v"] <= 3.3          # the follower channel never above 3.3 V
+    assert cfg["channels"][2]["reference"] == "internal"   # 3.3 V circuits: independent of VDD
+    assert not dac.si5351_conflict(cfg, None)          # not on the signal generator's bus/address
 
 
 @pytest.mark.parametrize("over", [
@@ -69,6 +71,12 @@ def test_shipped_example_is_valid_and_disabled():
     {"channels": [{"channel": 0, "max_v": 3.3}, {"channel": 0, "max_v": 3.3}]},
     {"channels": [{"channel": True, "max_v": 3.3}]},
     {"channels": [{"channel": 0, "max_v": float("nan")}]},
+    {"channels": [{"channel": 0, "max_v": 3.3, "default_v": -0.1}]},
+    {"channels": [{"channel": 0, "max_v": 3.3, "label": 5}]},
+    {"channels": [{"channel": 0, "max_v": 3.3, "label": "x" * 41}]},
+    {"channels": [{"channel": 0, "max_v": 3.3, "reference": "ext"}]},
+    {"channels": [{"channel": 0, "max_v": 4.2, "reference": "internal"}]},   # above 4.096 V
+    {"vdd_v": 3.3, "channels": [{"channel": 0, "max_v": 3.6, "reference": "internal"}]},  # above vdd
 ])
 def test_bad_config_refused(over):
     with pytest.raises(dac.DacConfigError):
@@ -90,6 +98,37 @@ def test_set_request_limits():
                  {"volts": 1.0}, [], None]:
         with pytest.raises(ValueError):
             dac.parse_set_request(body, cfg)
+
+
+def test_bool_is_not_a_channel_or_a_voltage():
+    cfg = _cfg(channels=[{"channel": 1, "max_v": 3.3}])
+    for body in [{"channel": True, "volts": 1.0}, {"channel": 1, "volts": True}]:
+        with pytest.raises(ValueError):
+            dac.parse_set_request(body, cfg)
+
+
+def test_internal_reference_frame_and_codes():
+    assert dac.multi_write_frame(2, 3300, internal=True) == bytes([0x44, 0x90 | 0x0C, 0xE4])
+    cfg = _cfg(channels=[{"channel": 2, "max_v": 3.3, "default_v": 3.3, "reference": "internal"}])
+    assert dac.parse_set_request({"channel": 2, "volts": 3.3}, cfg)[2] == 3300   # 1 mV per step
+    bus = FakeBus(1)
+    d = dac.Mcp4728(cfg, bus_factory=lambda n: bus)
+    d.reset()
+    frames = {c: data for _, c, data in bus.writes}
+    assert frames[0x44] == [0x9C, 0xE4]                  # VREF=1, Gx=1, code 3300
+    assert frames[0x40] == [0x00, 0x00]                  # unconfigured: VDD ref, 0 V
+    assert d.status()["channels"][2]["volts"] == pytest.approx(3.3)
+
+
+@pytest.mark.parametrize("siggen, conflict", [
+    (None, True),                                         # signal generator default: bus 1, 0x60
+    ({}, True),
+    ({"si5351": {"bus": 1, "address": 0x60}}, True),
+    ({"si5351": {"bus": 1, "address": 0x61}}, False),
+    ({"si5351": {"bus": 3, "address": 0x60}}, False),
+])
+def test_si5351_conflict(siggen, conflict):
+    assert dac.si5351_conflict(_cfg(), siggen) is conflict
 
 
 def test_rounding_never_crosses_max_v():
