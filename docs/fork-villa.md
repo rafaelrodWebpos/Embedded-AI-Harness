@@ -157,11 +157,27 @@ ip_forward restored, closed state on failure).
   voltage of its I²C pull-ups (at 5 V it needs a level shifter or the pull-ups
   removed); no DAC output goes straight to a 3.3 V input (follower or divider).
   The MCP4728 factory address 0x60 is also the Si5351's, and the signal generator
-  probes bus 1, 0x60 by default: the portal refuses the DAC on the signal
-  generator's bus and address. The example uses bus 3 (a second I²C bus on the
-  Pi, e.g. the `i2c-gpio` overlay — a Pi configuration change, owner's decision).
-  Without the overlay, a DAC wired to bus 1 would be driven by the signal
-  generator's writes: do not wire it there.
+  probes bus 1, 0x60 unless its config says otherwise: the portal refuses the DAC
+  while the Si5351 is enabled on the same bus and address. The bench has no
+  Si5351 (owner, 2026-12-02): when the DAC is installed, `/etc/rfc2217/signalgen.json`
+  gets `"si5351": {"enabled": false, ...}`, which also stops the signal generator
+  from probing 0x60 (the GPCLK backend is unchanged).
+* Electrical design of the bench (owner, 2026-12-02; shared with the 4066 CRs
+  CR-TB-16/17/18 and with CR-TB-22): one hardware I²C bus (bus 1, no overlay, no
+  change to the Pi's config) split by the HiLetgo level shifter.
+
+  | Side | Devices | I²C address |
+  |---|---|---|
+  | 3.3 V | Raspberry Pi (master) | — |
+  | 3.3 V | MCP23017 reading the DUT outputs (CR-TB-22) | 0x22 (A2..A0 = 010), proposed |
+  | 5 V | MCP4728 DAC (CR-TB-20) | 0x60 (factory) |
+  | 5 V | MCP23017 #1 driving CD4066BE switches (CR-TB-16/17/18) | 0x20 (000), proposed |
+  | 5 V | MCP23017 #2 driving CD4066BE switches (CR-TB-16/17/18) | 0x21 (001), proposed |
+
+  The CD4066BE run at 5 V, driven by the 5 V MCP23017s. No two devices share an
+  address (MCP23017 range 0x20–0x27, MCP4728 0x60–0x67); the three MCP23017s must
+  have their A0–A2 pins strapped as above. The DAC's pull-ups are measured by the
+  owner on arrival; with the level shifter, 5 V on the DAC side is correct.
 * Writes are serialised (one lock per DAC); after a power cycle the outputs are
   whatever the DAC's EEPROM holds (0 V from the factory) until the portal starts —
   check that once on a second-hand board.

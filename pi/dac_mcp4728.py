@@ -214,12 +214,15 @@ class Mcp4728:
 
 
 def si5351_conflict(config, signalgen):
-    """True when the signal generator's effective config puts its Si5351 on the
-    DAC's bus and address (both chips come at 0x60; the signal generator probes
-    bus 1, 0x60 by default): the DAC is then refused."""
+    """True when the signal generator's Si5351 is enabled in its effective config
+    on the DAC's bus and address (both chips come at 0x60): the DAC is then
+    refused. The Si5351 is enabled unless its section says "enabled": false
+    (the signal generator's default: enabled, bus 1, 0x60)."""
     si = signalgen.get("si5351") if isinstance(signalgen, dict) else None
     if not isinstance(si, dict):
-        si = {}                       # the signal generator's own default: bus 1, 0x60
+        si = {}
+    if si.get("enabled", True) is False:
+        return False
     return si.get("bus", 1) == config["bus"] and si.get("address", 0x60) == config["address"]
 
 

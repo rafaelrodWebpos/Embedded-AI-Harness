@@ -1,6 +1,6 @@
 {
   "enabled": false,
-  "bus": 3,
+  "bus": 1,
   "address": 96,
   "vdd_v": 5.0,
   "channels": [
