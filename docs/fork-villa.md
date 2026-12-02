@@ -256,6 +256,31 @@ ip_forward restored, closed state on failure).
   «sigue» = both limits `real`.
 * An existing `/etc/rfc2217/stim.json` is not overwritten by `install.sh`: add
   the `limits` section by hand on a bench that already has the CR-TB-16 one.
+* Start-up is all or nothing across kinds: if one configured expander does not
+  answer, no stimulus capability is reported (leave a section out of
+  `stim.json` until its parts are wired).
+
+### villa-3: `bench-entradas-digitales` (CR-TB-18, 2026-12-02) — not installed
+
+| Capability (villa-3) | API | What it does |
+|---|---|---|
+| `bench-entradas-digitales` | `GET /api/stim/inputs`, `POST /api/stim/input {"input": "flotador"\|"red"\|"boton", "state": "cerrado"\|"abierto"}`, `POST /api/stim/pulse {"input": ..., "ms": 10-60000}` | Float, mains-present and local-button inputs of the DUT, each a switch across the input's contact; timed pulse for the button |
+
+* Same module and config (`stim.json`, section `inputs`); example: 0x23,
+  pins 4 (`flotador`), 5 (`red`), 6 (`boton`). Each input has a `reset` (its
+  idle state: `abierto` by default; `red` = `cerrado` in the example, mains
+  present). What `cerrado` means for the node is wiring; the agua bench helper
+  maps «con agua», «red presente» onto these states.
+* `pulse`: the opposite of the input's idle state (button: a press; `red` with
+  idle `cerrado`: a timed mains cut), answers at once, and a timer puts the
+  input back to its `reset` after `ms` (409 while a pulse runs on that input;
+  `reset` or setting the input ends it). If a reset write fails, a pulse it
+  ended stays where it was (the state shows it); if the portal stops mid-pulse
+  the latch keeps the pulse state until the next start-up or the way back. Timing is the Pi's timer plus one I²C write (a few ms): fine for the
+  ≥ 3 s long press, not a timing reference. A pulse end the expander did not
+  acknowledge is counted in `pulse_errors` and the state shows the truth.
+* After a power cut, before the portal starts, the pull-downs leave every input
+  `abierto` (for `red` in the example: mains absent).
 
 ## Install on the Pi
 
