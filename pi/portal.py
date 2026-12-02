@@ -34,6 +34,7 @@ import tls_mirror_controller
 import ap_egress
 import api_auth
 import capture_controller
+import dac_mcp4728
 import dns_override
 import flash_args
 import multipart_body
@@ -79,6 +80,10 @@ API_TOKEN = None
 CAPTURE = capture_controller.Capture(os.environ.get("WIFI_WLAN_IF", "wlan0"),
                                      ap_active=lambda: bool(wifi_controller.ap_status().get("active")))
 wifi_controller.AP_STOP_HOOKS.append(CAPTURE.stop)        # S6-05: every AP stop stops it
+# villa-3 (CR-TB-20): bench-dac, only when /etc/rfc2217/dac.json enables it and the
+# DAC answered the reset to its defaults at start-up.
+DAC_CONFIG_FILE = "/etc/rfc2217/dac.json"
+DAC = None
 
 
 def _capabilities():
@@ -92,6 +97,8 @@ def _capabilities():
     if capture_controller.Capture.available():
         caps.append("bench-traffic-capture")
     caps.append("bench-serial-write")
+    if DAC is not None:
+        caps.append("bench-dac")
     return caps
 
 
@@ -2833,6 +2840,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json({"ok": True, **wifi_controller.dns_override_status()})
         elif path == "/api/capture/result":
             self._send_json({"ok": True, **CAPTURE.result()})
+        elif path == "/api/dac/status":
+            if DAC is None:
+                self._send_json({"ok": False, "error": "bench-dac not available"}, 501)
+            else:
+                self._send_json({"ok": True, **DAC.status()})
         elif path == "/api/tls-mirror/status":
             self._send_json({"ok": True, **tls_mirror_controller.status()})
         elif path == "/api/udplog":
@@ -2912,6 +2924,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/capture/stop":
             CAPTURE.stop()
             self._send_json({"ok": True, **CAPTURE.result()})
+        elif path == "/api/dac/set":
+            self._handle_dac_set()
+        elif path == "/api/dac/reset":
+            self._handle_dac_reset()
         elif path == "/api/wifi/sta_join":
             self._handle_wifi_sta_join()
         elif path == "/api/wifi/sta_leave":
@@ -3476,6 +3492,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._send_json({"ok": True, **result})
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)})
+
+    def _handle_dac_set(self):
+        if DAC is None:
+            self._send_json({"ok": False, "error": "bench-dac not available"}, 501)
+            return
+        try:
+            ch, volts, code = dac_mcp4728.parse_set_request(self._read_json(), DAC.config)
+        except ValueError as e:
+            self._send_json({"ok": False, "error": str(e)}, 400)
+            return
+        try:
+            DAC.write(ch, code)
+        except Exception as e:
+            self._send_json({"ok": False, "error": f"DAC write failed: {e}"}, 502)
+            return
+        log_activity(f"DAC channel {ch} set to {volts} V (code {code})", "dac")
+        self._send_json({"ok": True, **DAC.status()})
+
+    def _handle_dac_reset(self):
+        if DAC is None:
+            self._send_json({"ok": False, "error": "bench-dac not available"}, 501)
+            return
+        try:
+            DAC.reset()
+        except Exception as e:
+            self._send_json({"ok": False, "error": f"DAC write failed: {e}"}, 502)
+            return
+        log_activity("DAC reset to defaults", "dac")
+        self._send_json({"ok": True, **DAC.status()})
 
     def _handle_capture_start(self):
         try:
@@ -6143,7 +6188,7 @@ async function sdrPoll() {
 # ---------------------------------------------------------------------------
 
 def main():
-    global slots, host_ip, hostname, _egress_ready, _dns_override_ready, API_TOKEN
+    global slots, host_ip, hostname, _egress_ready, _dns_override_ready, API_TOKEN, DAC
 
     slots = load_config(CONFIG_FILE)
 
@@ -6192,6 +6237,17 @@ def main():
     API_TOKEN = api_auth.load_token()
     if API_TOKEN is None:
         print(f"[portal] no valid API token in {api_auth.TOKEN_FILE}: /api/* refused except GET /api/info", flush=True)
+    # villa-3 (CR-TB-20): the DAC starts at its configured defaults (bench-dac); if
+    # the config is absent, disabled or wrong, or the DAC does not answer, the
+    # capability is not reported.
+    try:
+        cfg = dac_mcp4728.load_config(DAC_CONFIG_FILE)
+        if cfg is not None:
+            dac = dac_mcp4728.Mcp4728(cfg)
+            dac.reset()
+            DAC = dac
+    except Exception as e:
+        print(f"[portal] DAC unavailable: {e}", flush=True)
     # DNS override starts OFF too (bench-dns-override).
     try:
         wifi_controller.dns_override_reset()

@@ -144,6 +144,7 @@ cp "$SCRIPT_DIR/sniffer.py"                 /usr/local/bin/sniffer.py
 cp "$SCRIPT_DIR/ap_egress.py"               /usr/local/bin/ap_egress.py
 cp "$SCRIPT_DIR/dns_override.py"            /usr/local/bin/dns_override.py
 cp "$SCRIPT_DIR/capture_controller.py"      /usr/local/bin/capture_controller.py
+cp "$SCRIPT_DIR/dac_mcp4728.py"             /usr/local/bin/dac_mcp4728.py
 cp "$SCRIPT_DIR/api_auth.py"                /usr/local/bin/api_auth.py
 cp "$SCRIPT_DIR/run_dir.py"                 /usr/local/bin/run_dir.py
 cp "$SCRIPT_DIR/multipart_body.py"          /usr/local/bin/multipart_body.py
@@ -269,6 +270,11 @@ if [ -n "$MAC_SUFFIX" ]; then
     fi
 else
     echo "WARNING: no MAC readable on wlan0 or eth0; leaving hostname '$CURRENT_HOST'"
+fi
+
+if [ ! -f /etc/rfc2217/dac.json ]; then
+    echo "Installing default DAC config (disabled; CR-TB-20)..."
+    cp "$SCRIPT_DIR/config/dac.json" /etc/rfc2217/dac.json
 fi
 
 if [ ! -f /etc/rfc2217/signalgen.json ]; then

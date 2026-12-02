@@ -1,0 +1,11 @@
+{
+  "enabled": false,
+  "bus": 1,
+  "address": 96,
+  "vdd_v": 5.0,
+  "channels": [
+    {"channel": 0, "label": "pressure input 0-5 V", "max_v": 5.0, "default_v": 0.0},
+    {"channel": 1, "label": "battery-voltage input", "max_v": 3.3, "default_v": 0.0},
+    {"channel": 2, "label": "loop reference via 3.3 V follower", "max_v": 3.3, "default_v": 3.3}
+  ]
+}

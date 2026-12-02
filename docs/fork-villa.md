@@ -131,6 +131,32 @@ ip_forward restored, closed state on failure).
   full matches (no trailing newline); **S6-09** the HTTPS test server does each
   TLS handshake in its own thread with a 5 s timeout.
 
+### villa-3: `bench-dac` (CR-TB-20, 2026-12-02) — not installed
+
+| Capability (villa-3) | API | What it does |
+|---|---|---|
+| `bench-dac` | `GET /api/dac/status`, `POST /api/dac/set` `{"channel": 0-3, "volts": x}`, `POST /api/dac/reset` | Programmable voltages from a generic MCP4728 4-channel DAC on the Pi's I²C (VDD reference, 12 bits) |
+
+* `pi/dac_mcp4728.py`; config `/etc/rfc2217/dac.json` (installed **disabled** from
+  `pi/config/dac.json`). What each channel drives and its `max_v` are bench wiring
+  facts written there by the owner; the example is the CR-TB-20 wiring (pressure
+  0–5 V, battery-voltage input, loop reference through an MCP6002 follower at 3.3 V).
+* Only configured channels can be set; a value above `max_v` or below 0 is refused
+  (400), never clamped. Rounding to a DAC code never goes above `max_v`.
+* At portal start-up and on `POST /api/dac/reset` every configured channel goes to
+  its `default_v` and the others to 0 V. Only the volatile registers are written
+  (no EEPROM). The capability is reported only if the config is valid and the DAC
+  answered that reset.
+* The DAC holds its last output while powered, also with the portal stopped; the
+  way back sets every channel to 0 V before deleting the module.
+* Before connecting the DAC board (owner's conditions, CR-TB-20): measure the
+  voltage of its I²C pull-ups (at 5 V it needs a level shifter or the pull-ups
+  removed); no DAC output goes straight to a 3.3 V input (follower or divider).
+  The MCP4728 factory address 0x60 is also the Si5351's: they cannot share a bus.
+* New dependency on the Pi: `smbus2` (already used by the signal generator).
+* Host tests: `pytest/host/test_dac_mcp4728.py` (frames against the datasheet,
+  config and request checks, reset and zero plans with a fake bus).
+
 ## Install on the Pi
 
 0. **Snapshot** (needed by the way back), as root on the Pi:

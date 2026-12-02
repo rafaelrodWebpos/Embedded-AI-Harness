@@ -1,0 +1,125 @@
+"""villa-3 (CR-TB-20): bench-dac pure logic — MCP4728 frames, config and request checks."""
+import json
+import pathlib
+
+import pytest
+
+import dac_mcp4728 as dac
+
+EXAMPLE = pathlib.Path(__file__).resolve().parents[2] / "pi" / "config" / "dac.json"
+
+
+def _cfg(**over):
+    data = {"enabled": True, "bus": 1, "address": 0x60, "vdd_v": 5.0,
+            "channels": [{"channel": 0, "label": "p", "max_v": 5.0, "default_v": 0.0},
+                         {"channel": 2, "label": "vref", "max_v": 3.3, "default_v": 3.3}]}
+    data.update(over)
+    return dac.parse_config(data)
+
+
+class FakeBus:
+    def __init__(self, bus):
+        self.bus = bus
+        self.writes = []
+
+    def write_i2c_block_data(self, addr, cmd, data):
+        self.writes.append((addr, cmd, list(data)))
+
+
+def test_multi_write_frame_matches_datasheet():
+    # Multi-Write: 0 1 0 0 0 DAC1 DAC0 UDAC | VREF PD1 PD0 Gx D11-D8 | D7-D0
+    assert dac.multi_write_frame(0, 0) == bytes([0x40, 0x00, 0x00])
+    assert dac.multi_write_frame(1, 0xABC) == bytes([0x42, 0x0A, 0xBC])
+    assert dac.multi_write_frame(3, 4095) == bytes([0x46, 0x0F, 0xFF])
+    for bad in [(4, 0), (-1, 0), (0, 4096), (0, -1)]:
+        with pytest.raises(ValueError):
+            dac.multi_write_frame(*bad)
+
+
+def test_code_for_rounds_and_clamps():
+    assert dac.code_for(0, 5.0) == 0
+    assert dac.code_for(2.5, 5.0) == 2048
+    assert dac.code_for(5.0, 5.0) == 4095
+    assert dac.code_for(9.0, 5.0) == 4095
+    assert dac.code_for(-1, 5.0) == 0
+    for v in [0.1, 1.0, 3.3, 4.2]:
+        assert abs(dac.volts_for(dac.code_for(v, 5.0), 5.0) - v) <= 5.0 / 4096 / 2 + 1e-9
+
+
+def test_disabled_or_absent_config_is_none(tmp_path):
+    assert dac.parse_config({"enabled": False}) is None
+    assert dac.parse_config({}) is None
+    assert dac.load_config(tmp_path / "missing.json") is None
+
+
+def test_shipped_example_is_valid_and_disabled():
+    data = json.loads(EXAMPLE.read_text())
+    assert data["enabled"] is False
+    cfg = dac.parse_config({**data, "enabled": True})
+    assert cfg["channels"][2]["max_v"] <= 3.3          # the follower channel never above 3.3 V
+
+
+@pytest.mark.parametrize("over", [
+    {"vdd_v": 6.0}, {"vdd_v": "5"}, {"vdd_v": True}, {"address": 0x50}, {"bus": -1},
+    {"channels": []},
+    {"channels": [{"channel": 4, "max_v": 1.0}]},
+    {"channels": [{"channel": 0, "max_v": 5.5}]},                         # above vdd
+    {"channels": [{"channel": 0, "max_v": 0}]},
+    {"channels": [{"channel": 0, "max_v": 3.3, "default_v": 3.4}]},
+    {"channels": [{"channel": 0, "max_v": 3.3}, {"channel": 0, "max_v": 3.3}]},
+    {"channels": [{"channel": True, "max_v": 3.3}]},
+    {"channels": [{"channel": 0, "max_v": float("nan")}]},
+])
+def test_bad_config_refused(over):
+    with pytest.raises(dac.DacConfigError):
+        _cfg(**over)
+
+
+def test_set_request_limits():
+    cfg = _cfg()
+    assert dac.parse_set_request({"channel": 0, "volts": 2.5}, cfg) == (0, 2.5, 2048)
+    ch, v, code = dac.parse_set_request({"channel": 2, "volts": 3.3}, cfg)
+    assert ch == 2 and dac.volts_for(code, 5.0) <= 3.3
+    for body in [{"channel": 1, "volts": 1.0},           # not configured
+                 {"channel": 2, "volts": 3.31},          # above max_v: refused, not clamped
+                 {"channel": 0, "volts": -0.1},
+                 {"channel": 0, "volts": "1"},
+                 {"channel": 0, "volts": float("inf")},
+                 {"channel": "0", "volts": 1.0},
+                 {"channel": True, "volts": 1.0},
+                 {"volts": 1.0}, [], None]:
+        with pytest.raises(ValueError):
+            dac.parse_set_request(body, cfg)
+
+
+def test_rounding_never_crosses_max_v():
+    # a max_v that falls between two codes: the code chosen stays at or below it
+    cfg = _cfg(channels=[{"channel": 0, "max_v": 3.3007, "default_v": 3.3007}])
+    _, _, code = dac.parse_set_request({"channel": 0, "volts": 3.3007}, cfg)
+    assert dac.volts_for(code, 5.0) <= 3.3007
+    (_, c0), *_ = dac.reset_plan(cfg)
+    assert dac.volts_for(c0, 5.0) <= 3.3007
+
+
+def test_reset_drives_defaults_and_zero_elsewhere():
+    cfg = _cfg()
+    buses = []
+    d = dac.Mcp4728(cfg, bus_factory=lambda n: buses.append(FakeBus(n)) or buses[-1])
+    d.reset()
+    w = buses[0].writes
+    assert buses[0].bus == 1
+    assert [(a, c) for a, c, _ in w] == [(0x60, 0x40), (0x60, 0x42), (0x60, 0x44), (0x60, 0x46)]
+    codes = [((data[0] & 0x0F) << 8) | data[1] for _, _, data in w]
+    assert codes[0] == 0 and codes[1] == 0 and codes[3] == 0
+    assert dac.volts_for(codes[2], 5.0) <= 3.3 and codes[2] == 2703
+    assert all(data[0] & 0xF0 == 0 for _, _, data in w)   # VDD ref, normal mode, gain x1
+    st = d.status()
+    assert [c["configured"] for c in st["channels"]] == [True, False, True, False]
+    assert st["channels"][2]["volts"] == pytest.approx(3.2996, abs=1e-3)
+
+
+def test_zero_all_writes_zero_everywhere():
+    cfg = _cfg()
+    bus = FakeBus(1)
+    dac.zero_all(cfg, bus_factory=lambda n: bus)
+    assert [(c, data) for _, c, data in bus.writes] == [(0x40 | ch << 1, [0, 0]) for ch in range(4)]
