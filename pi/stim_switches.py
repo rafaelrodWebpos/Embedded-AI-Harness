@@ -33,7 +33,19 @@ API: `GET /api/stim/loops`, `POST /api/stim/loop {"loop": 1-8, "state": ...}`.
 API: `GET /api/stim/limits`, `POST /api/stim/limit {"limit": "abierta"|"cerrada",
 "state": "real"|"activo"|"cortado"}`.
 
-`POST /api/stim/reset`: every loop back to `reset_state`, every limit to `real`.
+`bench-entradas-digitales` (CR-TB-18): one switch per digital input of the DUT
+(`flotador`, `red`, `boton`; 0x23 on the CR-TB-18 bench), across the input's
+contact: `cerrado` (switch on) or `abierto` (off). What `cerrado` means for the
+node (water / no water, mains present / absent) is wiring: each input's
+`reset` in the config is its idle state.
+
+API: `GET /api/stim/inputs`, `POST /api/stim/input {"input": ..., "state":
+"cerrado"|"abierto"}`, `POST /api/stim/pulse {"input": ..., "ms": 10-60000}`
+(closes the contact for `ms`, then back to its idle state; one pulse at a time
+per input, 409 while one runs).
+
+`POST /api/stim/reset`: every loop back to `reset_state`, every limit to `real`,
+every input to its `reset` (a running pulse ends there too).
 
 Safety:
 * Only the pins named in `/etc/rfc2217/stim.json` (installed disabled) are ever
@@ -82,12 +94,17 @@ LIMIT_STATES = {                # (cut, force)
 }
 LIMIT_ROLES = ("cut", "force")
 LIMIT_RESET = "real"
+INPUTS = ("flotador", "red", "boton")
+INPUT_STATES = {"cerrado": (1,), "abierto": (0,)}
+PULSE_MS = (10, 60000)
 RESERVED_ADDRESSES = (0x22,)    # bench-salidas-dut: inputs only, never driven
 # kind -> (config key, id field, roles, states, capability)
 KINDS = {
     "loop": ("loops", "loop", ROLES, LOOP_STATES, "bench-lazos-fuga"),
     "limit": ("limits", "limit", LIMIT_ROLES, LIMIT_STATES, "bench-finales-valvula"),
+    "input": ("inputs", "input", ("contact",), INPUT_STATES, "bench-entradas-digitales"),
 }
+NAMES = {"limit": LIMITS, "input": INPUTS}
 
 
 class StimConfigError(ValueError):
@@ -103,8 +120,8 @@ def _int(value, what, lo, hi):
 def _channel_id(kind, value):
     if kind == "loop":
         return _int(value, "loop", LOOPS.start, LOOPS.stop - 1)
-    if not isinstance(value, str) or value not in LIMITS:
-        raise StimConfigError(f"limit must be one of {list(LIMITS)}")
+    if not isinstance(value, str) or value not in NAMES[kind]:
+        raise StimConfigError(f"{kind} must be one of {list(NAMES[kind])}")
     return value
 
 
@@ -142,9 +159,14 @@ def parse_config(data):
                 used.add((addr, pin))
                 pins[role] = pin
             chans[n] = {"address": addr, **pins}
+            if kind == "input":
+                reset = item.get("reset", "abierto")
+                if not isinstance(reset, str) or reset not in INPUT_STATES:
+                    raise StimConfigError(f"input {n}: reset must be one of {sorted(INPUT_STATES)}")
+                chans[n]["reset"] = reset
         out[key] = chans
-    if not out["loops"] and not out["limits"]:
-        raise StimConfigError("no loop or limit configured")
+    if not any(out[KINDS[k][0]] for k in KINDS):
+        raise StimConfigError("no loop, limit or input configured")
     return out
 
 
@@ -169,8 +191,12 @@ def _channels(config):
     return [(k, n) for k in KINDS for n in config[KINDS[k][0]]]
 
 
-def _reset_state(config, kind):
-    return config["reset_state"] if kind == "loop" else LIMIT_RESET
+def _reset_state(config, kind, n):
+    if kind == "loop":
+        return config["reset_state"]
+    if kind == "limit":
+        return LIMIT_RESET
+    return config["inputs"][n]["reset"]
 
 
 def output_masks(config):
@@ -227,6 +253,9 @@ class Switches:
         self._masks = output_masks(config)
         self._olat = {a: 0 for a in self._masks}
         self.states = {c: None for c in _channels(config)}
+        self._pulses = {}               # input -> generation of the running pulse
+        self.pulse_errors = 0           # pulse ends the expander did not acknowledge
+        self._gen = 0
         if bus_factory is None:
             if smbus2 is None:
                 raise StimConfigError("smbus2 not installed")
@@ -250,7 +279,7 @@ class Switches:
         return new
 
     def _reset_targets(self):
-        return [(k, n, _reset_state(self.config, k)) for k, n in _channels(self.config)]
+        return [(k, n, _reset_state(self.config, k, n)) for k, n in _channels(self.config)]
 
     def _commit(self, addr, word):
         """Write one expander's latch; the shadow and the states follow only
@@ -305,22 +334,67 @@ class Switches:
     def reset(self):
         """Every channel to its reset state: one OLAT transfer per expander."""
         with self._lock:
+            self._pulses.clear()
             new = self._plan(self._reset_targets())
             for addr in self._masks:
                 self._commit(addr, new[addr])
 
+    def pulse(self, n, ms, timer=threading.Timer):
+        """Close input `n` now and back to its idle state after `ms`.
+        Returns False (nothing written) while a pulse already runs on it."""
+        with self._lock:
+            if n in self._pulses:
+                return False
+            addr = self.config["inputs"][n]["address"]
+            self._commit(addr, self._plan([("input", n, "cerrado")])[addr])
+            self._gen += 1
+            gen = self._pulses[n] = self._gen
+        t = timer(ms / 1000.0, self._end_pulse, (n, gen))
+        t.daemon = True
+        t.start()
+        return True
+
+    def _end_pulse(self, n, gen):
+        with self._lock:
+            if self._pulses.get(n) != gen:          # reset (or a later pulse) took over
+                return
+            del self._pulses[n]
+            addr = self.config["inputs"][n]["address"]
+            try:
+                self._commit(addr, self._plan([("input", n, self.config["inputs"][n]["reset"])])[addr])
+            except Exception:
+                self.pulse_errors += 1
+
     def status(self):
         with self._lock:
             states = dict(self.states)
-        out = {"bus": self.config["bus"], "reset_state": self.config["reset_state"]}
+            pulsing = sorted(self._pulses)
+            pulse_errors = self.pulse_errors
+        out = {"bus": self.config["bus"], "reset_state": self.config["reset_state"],
+               "limit_reset": LIMIT_RESET, "pulsing": pulsing, "pulse_errors": pulse_errors}
         for kind, (key, field, _, _, _) in KINDS.items():
             out[key] = [{field: n, "address": self.config[key][n]["address"], "state": states[(kind, n)]}
                         for n in sorted(self.config[key])]
         return out
 
 
-ROUTES = {"/api/stim/loops": "loop", "/api/stim/limits": "limit"}
-SET_ROUTES = {"/api/stim/loop": "loop", "/api/stim/limit": "limit"}
+ROUTES = {"/api/stim/loops": "loop", "/api/stim/limits": "limit", "/api/stim/inputs": "input"}
+SET_ROUTES = {"/api/stim/loop": "loop", "/api/stim/limit": "limit", "/api/stim/input": "input",
+              "/api/stim/pulse": "input"}
+
+
+def parse_pulse_request(body, config):
+    """`{"input": name, "ms": n}` -> (name, ms). ValueError -> 400."""
+    if not isinstance(body, dict):
+        raise ValueError("body must be a JSON object")
+    n = body.get("input")
+    if not isinstance(n, str) or n not in config["inputs"]:
+        raise ValueError(f"input must be one of {sorted(config['inputs'])}")
+    ms = body.get("ms")
+    lo, hi = PULSE_MS
+    if isinstance(ms, bool) or not isinstance(ms, int) or not lo <= ms <= hi:
+        raise ValueError(f"ms must be an integer {lo}-{hi}")
+    return n, ms
 
 
 def api(method, path, read_body, switches):
@@ -333,6 +407,19 @@ def api(method, path, read_body, switches):
         return 501, {"ok": False, "error": f"{cap} not available"}, None
     if method == "GET" and kind:
         return 200, {"ok": True, **switches.status()}, None
+    if method == "POST" and path == "/api/stim/pulse":
+        try:
+            n, ms = parse_pulse_request(read_body(), switches.config)
+        except ValueError as e:
+            return 400, {"ok": False, "error": str(e)}, f"stimulus pulse refused: {e}"
+        try:
+            started = switches.pulse(n, ms)
+        except Exception as e:
+            return 502, {"ok": False, "error": f"switch write failed: {e}", **switches.status()}, \
+                f"stimulus pulse {n} {ms} ms failed: {e}"
+        if not started:
+            return 409, {"ok": False, "error": f"a pulse is already running on {n}"}, None
+        return 200, {"ok": True, **switches.status()}, f"stimulus pulse {n}: cerrado for {ms} ms"
     if method == "POST" and kind:
         try:
             n, state = parse_request(kind, read_body(), switches.config)
@@ -342,8 +429,7 @@ def api(method, path, read_body, switches):
         action = lambda: f"{kind} {n}: {switches.set(kind, n, state)} -> {state}"   # noqa: E731
     elif method == "POST" and path == "/api/stim/reset":
         what = "reset"
-        action = lambda: (switches.reset(), "reset: loops "  # noqa: E731
-                          f"{switches.config['reset_state']}, limits {LIMIT_RESET}")[1]
+        action = lambda: (switches.reset(), "reset: every channel to its idle state")[1]  # noqa: E731
     else:
         return 404, {"ok": False, "error": "not found"}, None
     try:
@@ -364,7 +450,7 @@ def _off(bus, addr):
 
 
 def all_off(config, bus_factory=None):
-    """Way back: every configured pin low and back to input (loops abierta, limits cortado).
+    """Way back: every configured pin low and back to input (loops abierta, limits cortado, inputs abierto).
     Every expander is tried even if one does not answer; returns the ones that failed."""
     sw = Switches(config, bus_factory)
     failed = []

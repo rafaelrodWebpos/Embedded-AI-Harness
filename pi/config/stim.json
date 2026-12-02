@@ -15,5 +15,10 @@
   "limits": [
     {"limit": "abierta", "address": 35, "cut": 0, "force": 1},
     {"limit": "cerrada", "address": 35, "cut": 2, "force": 3}
+  ],
+  "inputs": [
+    {"input": "flotador", "address": 35, "contact": 4, "reset": "abierto"},
+    {"input": "red", "address": 35, "contact": 5, "reset": "cerrado"},
+    {"input": "boton", "address": 35, "contact": 6, "reset": "abierto"}
   ]
 }

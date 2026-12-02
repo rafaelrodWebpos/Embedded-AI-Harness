@@ -52,9 +52,11 @@ def test_shipped_example_is_valid_and_disabled():
     assert cfg["reset_state"] == "seca"
     assert {lp["address"] for n, lp in cfg["loops"].items() if n <= 4} == {0x20}   # owner's map
     assert {lp["address"] for n, lp in cfg["loops"].items() if n > 4} == {0x21}
-    assert st.output_masks(cfg) == {0x20: 0x0FFF, 0x21: 0x0FFF, 0x23: 0x000F}      # 12 + 12 + 4 limits
+    assert st.output_masks(cfg) == {0x20: 0x0FFF, 0x21: 0x0FFF, 0x23: 0x007F}      # 12 + 12 + 4 limits + 3 inputs
     assert sorted(cfg["limits"]) == ["abierta", "cerrada"]
-    assert st.capabilities(cfg) == ["bench-lazos-fuga", "bench-finales-valvula"]
+    assert st.capabilities(cfg) == ["bench-lazos-fuga", "bench-finales-valvula", "bench-entradas-digitales"]
+    assert {n: i["reset"] for n, i in cfg["inputs"].items()} == {"flotador": "abierto", "red": "cerrado",
+                                                                  "boton": "abierto"}
 
 
 def test_disabled_or_absent_is_none(tmp_path):
@@ -274,7 +276,7 @@ def test_limit_routes_and_reset():
         assert st.api("POST", "/api/stim/limit", lambda b=bad: b, sw)[0] == 400
     sw.set_loop(1, "corto")
     code, body, line = st.api("POST", "/api/stim/reset", None, sw)
-    assert code == 200 and line == "stimulus reset: loops seca, limits real"
+    assert code == 200 and line == "stimulus reset: every channel to its idle state"
     assert {x["state"] for x in body["limits"]} == {"real"} and {x["state"] for x in body["loops"]} == {"seca"}
 
 
@@ -282,3 +284,111 @@ def test_all_off_includes_limit_expander():
     bus = FakeBus()
     assert st.all_off(_lcfg(), bus_factory=lambda n: bus) == []
     assert [a for a, reg, _ in bus.log if reg == st.IODIRA] == [0x20, 0x21, 0x23]
+
+
+def _icfg(**over):
+    return _cfg(loops=[], inputs=[{"input": "flotador", "address": 0x23, "contact": 4},
+                                  {"input": "red", "address": 0x23, "contact": 5, "reset": "cerrado"},
+                                  {"input": "boton", "address": 0x23, "contact": 6}], **over)
+
+
+class FakeTimer:
+    pending = []
+
+    def __init__(self, delay, fn, args):
+        self.delay, self.fn, self.args = delay, fn, args
+
+    def start(self):
+        FakeTimer.pending.append(self)
+
+    @classmethod
+    def fire(cls):
+        t = cls.pending.pop(0)
+        t.fn(*t.args)
+        return t.delay
+
+
+@pytest.mark.parametrize("over", [
+    {"inputs": [{"input": "sirena", "address": 0x23, "contact": 4}]},
+    {"inputs": [{"input": "boton", "address": 0x23, "contact": 4, "reset": "on"}]},
+    {"inputs": [{"input": "boton", "address": 0x23, "contact": 4, "reset": 1}]},
+    {"inputs": [{"input": "boton", "address": 0x22, "contact": 4}]},
+    {"inputs": [{"input": "boton", "address": 0x23, "contact": 16}]},
+    {"inputs": [{"input": "boton", "address": 0x20, "contact": 0}]},     # pin of loop 1
+    {"inputs": {"boton": 4}},
+])
+def test_bad_input_config_refused(over):
+    with pytest.raises(st.StimConfigError):
+        _cfg(**over)
+
+
+def test_inputs_start_at_their_reset_and_set():
+    bus = FakeBus()
+    sw = st.Switches(_icfg(), bus_factory=lambda n: bus)
+    sw.start()
+    assert bus.log == [(0x23, st.OLATA, [0b0100000, 0]), (0x23, st.IODIRA, [0xFF & ~0b1110000, 0xFF])]
+    assert st.capabilities(sw.config) == ["bench-entradas-digitales"]
+    code, body, line = st.api("POST", "/api/stim/input", lambda: {"input": "flotador", "state": "cerrado"}, sw)
+    assert code == 200 and line == "stimulus input flotador: abierto -> cerrado"
+    assert _word(bus.log[-1][2]) == 0b0110000
+    ins = {x["input"]: x["state"] for x in body["inputs"]}
+    assert ins == {"flotador": "cerrado", "red": "cerrado", "boton": "abierto"}
+    for bad in [{"input": "sirena", "state": "cerrado"}, {"input": "red", "state": "seca"}, {"input": 1, "state": "abierto"}]:
+        assert st.api("POST", "/api/stim/input", lambda b=bad: b, sw)[0] == 400
+
+
+def test_pulse_closes_then_returns_to_idle():
+    FakeTimer.pending = []
+    bus = FakeBus()
+    sw = st.Switches(_icfg(), bus_factory=lambda n: bus)
+    sw.start()
+    assert sw.pulse("boton", 3000, timer=FakeTimer) is True
+    assert _word(bus.log[-1][2]) == 0b1100000                       # boton closed, red still closed
+    assert sw.status()["pulsing"] == ["boton"]
+    assert sw.pulse("boton", 50, timer=FakeTimer) is False          # one at a time
+    n = len(bus.log)
+    assert FakeTimer.fire() == 3.0
+    assert bus.log[n:] == [(0x23, st.OLATA, [0b0100000, 0])]       # back to idle, one write
+    assert sw.status()["pulsing"] == [] and sw.status()["inputs"][0]["state"] == "abierto"
+
+
+def test_reset_ends_a_running_pulse():
+    FakeTimer.pending = []
+    bus = FakeBus()
+    sw = st.Switches(_icfg(), bus_factory=lambda n: bus)
+    sw.start()
+    sw.pulse("boton", 5000, timer=FakeTimer)
+    sw.reset()
+    n = len(bus.log)
+    FakeTimer.fire()                                                # stale timer: nothing written
+    assert len(bus.log) == n and sw.status()["pulsing"] == []
+    assert sw.pulse("boton", 100, timer=FakeTimer) is True
+
+
+def test_pulse_end_failure_is_counted():
+    FakeTimer.pending = []
+    bus = FakeBus()
+    sw = st.Switches(_icfg(), bus_factory=lambda n: bus)
+    sw.start()
+    sw.pulse("boton", 100, timer=FakeTimer)
+    bus.fail_at = len(bus.log)
+    FakeTimer.fire()
+    st_ = sw.status()
+    assert st_["pulse_errors"] == 1 and st_["inputs"][0]["state"] == "cerrado"   # boton: hardware truth
+
+
+def test_pulse_route(monkeypatch):
+    FakeTimer.pending = []
+    bus = FakeBus()
+    sw = st.Switches(_icfg(), bus_factory=lambda n: bus)
+    sw.start()
+    monkeypatch.setattr(sw, "pulse", lambda n, ms, _p=sw.pulse: _p(n, ms, timer=FakeTimer))
+    code, body, line = st.api("POST", "/api/stim/pulse", lambda: {"input": "boton", "ms": 3000}, sw)
+    assert code == 200 and line == "stimulus pulse boton: cerrado for 3000 ms" and body["pulsing"] == ["boton"]
+    assert st.api("POST", "/api/stim/pulse", lambda: {"input": "boton", "ms": 3000}, sw)[0] == 409
+    for bad in [{"input": "boton", "ms": 9}, {"input": "boton", "ms": 60001}, {"input": "boton", "ms": 1.5},
+                {"input": "boton", "ms": True}, {"input": "sirena", "ms": 100}, {"input": ["boton"], "ms": 100}, None]:
+        assert st.api("POST", "/api/stim/pulse", lambda b=bad: b, sw)[0] == 400
+    bus.fail_at = len(bus.log)
+    assert st.api("POST", "/api/stim/pulse", lambda: {"input": "flotador", "ms": 100}, sw)[0] == 502
+    assert st.api("POST", "/api/stim/pulse", lambda: {"input": "boton", "ms": 100}, None)[0] == 501

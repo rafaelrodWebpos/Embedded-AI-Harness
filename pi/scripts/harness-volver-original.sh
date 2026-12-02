@@ -84,7 +84,7 @@ restos=""
 [ -e /etc/rfc2217/stim.json ] && restos="$restos /etc/rfc2217/stim.json"
 [ -e /usr/local/bin/stim_switches.py ] && restos="$restos /usr/local/bin/stim_switches.py"
 echo "ficheros del fork que quedan:${restos:- ninguno}"
-if [ "$quedan" -ne 0 ] || [ -n "$restos" ] || [ -z "$info" ] || echo "$info" | grep -qE 'bench-ap-internet|bench-dns-override|bench-traffic-capture|bench-mqtt-auth|bench-dac|bench-salidas-dut|bench-lazos-fuga|bench-finales-valvula'; then
+if [ "$quedan" -ne 0 ] || [ -n "$restos" ] || [ -z "$info" ] || echo "$info" | grep -qE 'bench-ap-internet|bench-dns-override|bench-traffic-capture|bench-mqtt-auth|bench-dac|bench-salidas-dut|bench-lazos-fuga|bench-finales-valvula|bench-entradas-digitales'; then
     echo "VUELTA ATRÁS INCOMPLETA: revisar a mano"; exit 1
 fi
 echo "Banco original restaurado. (Este comando se queda en /usr/local/sbin; se puede borrar.)"
