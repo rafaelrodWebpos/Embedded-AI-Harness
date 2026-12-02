@@ -90,8 +90,8 @@ DAC = None
 # enables it and the expander answered its set-up as inputs at start-up.
 DUT_OUTPUTS_CONFIG_FILE = "/etc/rfc2217/dut_outputs.json"
 DUT_OUTPUTS = None
-# villa-3 (CR-TB-16): bench-lazos-fuga, only when /etc/rfc2217/stim.json enables
-# it and the 5 V expanders answered their set-up (every loop at reset_state).
+# villa-3 (CR-TB-16/17): bench-lazos-fuga and bench-finales-valvula, only when
+# /etc/rfc2217/stim.json enables them and the 5 V expanders answered their set-up.
 STIM_CONFIG_FILE = "/etc/rfc2217/stim.json"
 STIM = None
 
@@ -112,7 +112,7 @@ def _capabilities():
     if DUT_OUTPUTS is not None:
         caps.append("bench-salidas-dut")
     if STIM is not None:
-        caps.append("bench-lazos-fuga")
+        caps.extend(stim_switches.capabilities(STIM.config))
     return caps
 
 
@@ -2857,7 +2857,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path in ("/api/dut_outputs/state", "/api/dut_outputs/changes"):
             status, body = dut_outputs.api_get(path, parse_qs(parsed.query), DUT_OUTPUTS)
             self._send_json(body, status)
-        elif path == "/api/stim/loops":
+        elif path in stim_switches.ROUTES:
             status, body, _ = stim_switches.api("GET", path, None, STIM)
             self._send_json(body, status)
         elif path == "/api/dac/status":
@@ -2944,7 +2944,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/capture/stop":
             CAPTURE.stop()
             self._send_json({"ok": True, **CAPTURE.result()})
-        elif path in ("/api/stim/loop", "/api/stim/reset"):
+        elif path in stim_switches.SET_ROUTES or path == "/api/stim/reset":
             status, body, line = stim_switches.api("POST", path, self._read_json, STIM)
             if line:
                 log_activity(line, "stim")

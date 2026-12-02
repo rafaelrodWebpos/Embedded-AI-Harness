@@ -225,15 +225,37 @@ ip_forward restored, closed state on failure).
 * CD4066 on-resistance: 125–270 Ω typical at 5 V, up to ~500 Ω worst case.
   `mojada` stays inside its band (≈ 0.27 with 500 Ω in both the series and
   the wet switch); `corto` at 500 Ω gives
-  0.048, close to the 0.05 edge — measure Ron when the parts arrive.
+  ≈ 0.045 (500 Ω across the 10.5 kΩ loop), close to the 0.05 edge — measure Ron when the parts arrive.
 * A loop's three switches sit on one expander and its new state goes out in one
   OLAT write; `reset` writes each expander once. At start-up the latch is set to
   `reset_state` before the direction register, and only the configured pins
   become outputs. 0x22 (the DUT-outputs expander) is refused.
-* Until the portal starts the MCP23017 pins are inputs: the CD4066 control
-  inputs need pull-downs on the board (all off = every loop `abierta`).
+* After a power cut the MCP23017 pins are inputs until the portal starts: the
+  CD4066 control inputs need pull-downs on the board (all off = every loop
+  `abierta`). If the portal stops or crashes the expanders keep their last
+  state; the way back turns them off.
 * Way back: `stim_switches.py --off` drives every configured pin low and returns
   them to inputs. Host tests: `pytest/host/test_stim_switches.py`.
+
+### villa-3: `bench-finales-valvula` (CR-TB-17, 2026-12-02) — not installed
+
+| Capability (villa-3) | API | What it does |
+|---|---|---|
+| `bench-finales-valvula` | `GET /api/stim/limits`, `POST /api/stim/limit {"limit": "abierta"\|"cerrada", "state": "real"\|"activo"\|"cortado"}` | With the real valve: each limit switch seen as the real contact, forced active, or cut (never arrives) |
+
+* Same module and config as CR-TB-16 (`pi/stim_switches.py`, `stim.json`,
+  section `limits`); example: 0x23, pins 0–1 (`abierta`: cut, force) and 2–3
+  (`cerrada`). Each kind is reported as a capability only when configured.
+* Two switches per limit: **cut** in series with the real contact (off → the
+  limit never arrives) and **force** across the node's limit input (on → active).
+  `real` = cut on; `activo` = cut + force; `cortado` = both off.
+* Reset (start-up and `POST /api/stim/reset`): every limit `real`, every loop
+  `reset_state`. After a power cut, before the portal starts, the pull-downs
+  leave every limit `cortado`.
+* The agua bench helper maps its «abierta», «cerrada», «sigue» onto these states;
+  «sigue» = both limits `real`.
+* An existing `/etc/rfc2217/stim.json` is not overwritten by `install.sh`: add
+  the `limits` section by hand on a bench that already has the CR-TB-16 one.
 
 ## Install on the Pi
 

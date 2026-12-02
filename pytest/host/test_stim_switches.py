@@ -13,6 +13,10 @@ def _loop(n, addr=0x20, base=0):
     return {"loop": n, "address": addr, "series": base, "wet": base + 1, "short": base + 2}
 
 
+def _lim(name, addr=0x23, base=0):
+    return {"limit": name, "address": addr, "cut": base, "force": base + 1}
+
+
 def _cfg(**over):
     data = {"enabled": True, "bus": 1,
             "loops": [_loop(1, 0x20, 0), _loop(2, 0x20, 3), _loop(5, 0x21, 9)]}
@@ -48,7 +52,9 @@ def test_shipped_example_is_valid_and_disabled():
     assert cfg["reset_state"] == "seca"
     assert {lp["address"] for n, lp in cfg["loops"].items() if n <= 4} == {0x20}   # owner's map
     assert {lp["address"] for n, lp in cfg["loops"].items() if n > 4} == {0x21}
-    assert st.output_masks(cfg) == {0x20: 0x0FFF, 0x21: 0x0FFF}                     # 12 switches each
+    assert st.output_masks(cfg) == {0x20: 0x0FFF, 0x21: 0x0FFF, 0x23: 0x000F}      # 12 + 12 + 4 limits
+    assert sorted(cfg["limits"]) == ["abierta", "cerrada"]
+    assert st.capabilities(cfg) == ["bench-lazos-fuga", "bench-finales-valvula"]
 
 
 def test_disabled_or_absent_is_none(tmp_path):
@@ -67,9 +73,19 @@ def test_disabled_or_absent_is_none(tmp_path):
     {"loops": [_loop(1, 0x20, 0), _loop(2, 0x20, 2)]},             # pin shared between loops
     {"loops": [_loop(1), _loop(1, 0x21)]},                         # loop twice
     {"loops": [{**_loop(1), "short": None}]},
-    {"reset_state": []}, {"loops": 5}, {"loops": {"1": _loop(1)}},
+    {"reset_state": []}, {"loops": 5}, {"loops": {"1": _loop(1)}}, {"loops": [1]},
+    {"limits": [_lim("medio")]}, {"limits": [{**_lim("abierta"), "limit": 1}]},
+    {"limits": [_lim("abierta", 0x22)]},
+    {"limits": [_lim("abierta"), _lim("abierta", 0x24)]},
+    {"limits": [_lim("abierta", 0x20, 0)]},                        # pin of loop 1
+    {"limits": [{**_lim("cerrada"), "force": None}]},
+    {"loops": [], "limits": []},
+    {"enabled": "true"},
 ])
 def test_bad_config_refused(over):
+    if over == {"enabled": "true"}:
+        assert _cfg(**over) is None                                # only a real true enables it
+        return
     with pytest.raises(st.StimConfigError):
         _cfg(**over)
 
@@ -208,3 +224,61 @@ def test_all_off_drives_low_then_inputs():
     assert bus.log == [(0x20, st.OLATA, [0, 0]), (0x20, st.IODIRA, [0xFF, 0xFF]),
                        (0x21, st.OLATA, [0, 0]), (0x21, st.IODIRA, [0xFF, 0xFF])]
     assert bus.closed
+
+
+def _lcfg(**over):
+    return _cfg(limits=[_lim("abierta", 0x23, 0), _lim("cerrada", 0x23, 2)], **over)
+
+
+@pytest.mark.parametrize("state, bits", [("real", 0b01), ("activo", 0b11), ("cortado", 0b00)])
+def test_limit_bits_truth_table(state, bits):
+    cfg = _lcfg()
+    assert st.channel_bits(cfg, "limit", "cerrada", state) == (0x23, 0b11 << 2, bits << 2)
+
+
+def test_limits_only_config_and_capabilities():
+    cfg = _cfg(loops=[], limits=[_lim("abierta")])
+    assert st.capabilities(cfg) == ["bench-finales-valvula"]
+    assert st.capabilities(_cfg()) == ["bench-lazos-fuga"]
+    sw = st.Switches(cfg, bus_factory=lambda n: FakeBus())
+    sw.start()
+    assert st.api("GET", "/api/stim/loops", None, sw)[0] == 501
+    assert st.api("POST", "/api/stim/loop", lambda: {"loop": 1, "state": "seca"}, sw)[0] == 501
+    assert st.api("GET", "/api/stim/limits", None, sw)[0] == 200
+
+
+def test_start_latches_limits_real_with_loops_seca():
+    cfg = _lcfg()
+    bus = FakeBus()
+    st.Switches(cfg, bus_factory=lambda n: bus).start()
+    by_addr = {a: (_word(d0), _word(d1)) for (a, _, d0), (_, _, d1) in zip(bus.log[::2], bus.log[1::2])}
+    assert by_addr[0x23] == (0b0101, 0xFFFF & ~0b1111)            # both limits real: cut on, force off
+    assert by_addr[0x20] == (0b001001, 0xFFFF & ~0b111111)
+
+
+def test_limit_routes_and_reset():
+    cfg = _lcfg()
+    bus = FakeBus()
+    sw = st.Switches(cfg, bus_factory=lambda n: bus)
+    sw.start()
+    code, body, line = st.api("POST", "/api/stim/limit", lambda: {"limit": "abierta", "state": "activo"}, sw)
+    assert code == 200 and line == "stimulus limit abierta: real -> activo"
+    assert bus.log[-1] == (0x23, st.OLATA, [0b0111, 0])            # one write, cerrada untouched
+    st.api("POST", "/api/stim/limit", lambda: {"limit": "cerrada", "state": "cortado"}, sw)
+    assert _word(bus.log[-1][2]) == 0b0011
+    lims = {x["limit"]: x["state"] for x in st.api("GET", "/api/stim/limits", None, sw)[1]["limits"]}
+    assert lims == {"abierta": "activo", "cerrada": "cortado"}
+    for bad in [{"limit": "medio", "state": "real"}, {"limit": "abierta", "state": "seca"},
+                {"limit": 1, "state": "real"}, {"limit": ["abierta"], "state": "real"},
+                {"loop": 1, "state": "real"}]:
+        assert st.api("POST", "/api/stim/limit", lambda b=bad: b, sw)[0] == 400
+    sw.set_loop(1, "corto")
+    code, body, line = st.api("POST", "/api/stim/reset", None, sw)
+    assert code == 200 and line == "stimulus reset: loops seca, limits real"
+    assert {x["state"] for x in body["limits"]} == {"real"} and {x["state"] for x in body["loops"]} == {"seca"}
+
+
+def test_all_off_includes_limit_expander():
+    bus = FakeBus()
+    assert st.all_off(_lcfg(), bus_factory=lambda n: bus) == []
+    assert [a for a, reg, _ in bus.log if reg == st.IODIRA] == [0x20, 0x21, 0x23]
