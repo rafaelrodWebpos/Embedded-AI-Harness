@@ -181,7 +181,7 @@ ip_forward restored, closed state on failure).
   the 5 V side. One MCP23017 of the five bought is a spare.
 
   The CD4066BE run at 5 V, driven by the 5 V MCP23017s. No two devices share an
-  address (MCP23017 range 0x20–0x27, MCP4728 0x60–0x67); the three MCP23017s must
+  address (MCP23017 range 0x20–0x27, MCP4728 0x60–0x67); the four MCP23017s (0x20, 0x21, 0x22, 0x23) must
   have their A0–A2 pins strapped as above. The DAC's pull-ups are measured by the
   owner on arrival; with the level shifter, 5 V on the DAC side is correct.
 * Writes are serialised (one lock per DAC); after a power cycle the outputs are

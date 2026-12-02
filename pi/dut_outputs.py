@@ -13,8 +13,15 @@ Safety:
 * The expander only listens: at start-up every pin is written as an input
   (IODIRA/B = 0xFF) with its pull-up off (GPPUA/B = 0x00), so it never drives
   a DUT pin. Nothing else is ever written to it.
+* The expander refuses 0x20, 0x21 and 0x23: those drive the CD4066 stimulus
+  switches on the 5 V side.
 * Pin names, which pins are used and whether a pin is active-low are bench
   wiring facts in `/etc/rfc2217/dut_outputs.json` (installed disabled).
+
+Timing: each change is stamped right after the read that saw it, so its time is
+late by up to poll_ms + one bus read (about 5-6 ms at poll_ms 5), and a pulse
+shorter than that can be missed. `time.time()` follows the Pi's clock, which
+NTP may step; compare times from the same window, not across a clock step.
 
 `pytest/host/test_dut_outputs.py` covers the pure parts with a fake bus and a
 fake clock; only `Expander` touches the bus.
@@ -38,6 +45,9 @@ GPIOA = 0x12                    # GPIOA, GPIOB read together (sequential)
 PINS = 16                       # 0-7 = GPA0-7, 8-15 = GPB0-7
 MAX_CHANGES = 20000
 NAME_MAX = 20
+# 5 V side expanders that drive the CD4066 switches (docs/fork-villa.md):
+# reconfiguring one of them as inputs would leave stimulus switches floating.
+RESERVED_ADDRESSES = (0x20, 0x21, 0x23)
 
 
 class OutputsConfigError(ValueError):
@@ -55,6 +65,8 @@ def parse_config(data):
         raise OutputsConfigError("bus must be a non-negative integer")
     if isinstance(address, bool) or not isinstance(address, int) or not 0x20 <= address <= 0x27:
         raise OutputsConfigError("address must be 0x20-0x27 (MCP23017)")
+    if address in RESERVED_ADDRESSES:
+        raise OutputsConfigError(f"address 0x{address:02x} drives the CD4066 stimulus switches")
     if isinstance(poll_ms, bool) or not isinstance(poll_ms, int) or not 1 <= poll_ms <= 100:
         raise OutputsConfigError("poll_ms must be an integer 1-100")
     outputs = {}
@@ -129,6 +141,19 @@ def parse_window(qs):
     return since, until
 
 
+def api_get(path, query, recorder):
+    """The two GET routes, for the portal: (http_status, body)."""
+    if recorder is None:
+        return 501, {"ok": False, "error": "bench-salidas-dut not available"}
+    if path.endswith("/state"):
+        return 200, {"ok": True, **recorder.state()}
+    try:
+        since, until = parse_window(query)
+    except ValueError as e:
+        return 400, {"ok": False, "error": str(e)}
+    return 200, {"ok": True, **recorder.window(since, until)}
+
+
 class Expander:
     """The MCP23017 on the bus: inputs only."""
 
@@ -139,6 +164,11 @@ class Expander:
                 raise OutputsConfigError("smbus2 not installed")
             bus_factory = smbus2.SMBus
         self._bus = bus_factory(config["bus"])
+
+    def close(self):
+        close = getattr(self._bus, "close", None)
+        if close:
+            close()
 
     def setup_inputs(self):
         a = self.config["address"]
@@ -167,7 +197,11 @@ class Recorder:
         self._thread = None
 
     def start(self):
-        self._exp.setup_inputs()
+        try:
+            self._exp.setup_inputs()
+        except Exception:
+            self._exp.close()
+            raise
         self.poll_once()                       # first reading: the baseline, not a change
         self._thread = threading.Thread(target=self._run, name="dut-outputs", daemon=True)
         self._thread.start()

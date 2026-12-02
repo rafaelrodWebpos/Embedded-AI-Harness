@@ -2848,17 +2848,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/capture/result":
             self._send_json({"ok": True, **CAPTURE.result()})
         elif path in ("/api/dut_outputs/state", "/api/dut_outputs/changes"):
-            if DUT_OUTPUTS is None:
-                self._send_json({"ok": False, "error": "bench-salidas-dut not available"}, 501)
-            elif path.endswith("/state"):
-                self._send_json({"ok": True, **DUT_OUTPUTS.state()})
-            else:
-                try:
-                    since, until = dut_outputs.parse_window(parse_qs(parsed.query))
-                except ValueError as e:
-                    self._send_json({"ok": False, "error": str(e)}, 400)
-                else:
-                    self._send_json({"ok": True, **DUT_OUTPUTS.window(since, until)})
+            status, body = dut_outputs.api_get(path, parse_qs(parsed.query), DUT_OUTPUTS)
+            self._send_json(body, status)
         elif path == "/api/dac/status":
             if DAC is None:
                 self._send_json({"ok": False, "error": "bench-dac not available"}, 501)

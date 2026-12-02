@@ -128,3 +128,65 @@ def test_recorder_ring_counts_dropped(monkeypatch):
         rec.poll_once()
     out = rec.window(0, math.inf)
     assert len(out["changes"]) == 4 and out["dropped"] == 2
+
+
+@pytest.mark.parametrize("addr", [0x20, 0x21, 0x23])
+def test_cd4066_driver_addresses_refused(addr):
+    with pytest.raises(do.OutputsConfigError):
+        _cfg(address=addr)
+
+
+class ClosingBus(FakeBus):
+    closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def test_start_configures_inputs_first_and_takes_baseline():
+    cfg = _cfg()
+    bus = ClosingBus([0x0001] + [0x0001] * 1000)
+    rec = do.Recorder(cfg, do.Expander(cfg, bus_factory=lambda n: bus), clock=Clock())
+    rec.start()
+    rec.stop()
+    assert bus.writes == [(0x22, do.IODIRA, [0xFF, 0xFF]), (0x22, do.GPPUA, [0x00, 0x00])]
+    assert rec.state()["outputs"]["in1"] == 1 and rec.window(0, math.inf)["changes"] == []
+
+
+def test_start_failure_closes_bus():
+    class Failing(ClosingBus):
+        def write_i2c_block_data(self, *a):
+            raise OSError("nack")
+    cfg = _cfg()
+    bus = Failing([])
+    rec = do.Recorder(cfg, do.Expander(cfg, bus_factory=lambda n: bus))
+    with pytest.raises(OSError):
+        rec.start()
+    assert bus.closed
+
+
+def test_window_edges_state_time_and_oldest():
+    cfg = _cfg()
+    bus = FakeBus([0x0000, 0x0001, 0x0000])
+    rec = do.Recorder(cfg, do.Expander(cfg, bus_factory=lambda n: bus), clock=Clock())
+    for _ in range(3):
+        rec.poll_once()
+    out = rec.window(1000.010, 1000.015)                  # both edges inclusive
+    assert [round(c["t"], 3) for c in out["changes"]] == [1000.010, 1000.015]
+    assert round(out["oldest"], 3) == 1000.010
+    assert round(rec.state()["t"], 3) == 1000.015
+
+
+def test_api_get_routes():
+    assert do.api_get("/api/dut_outputs/state", {}, None)[0] == 501
+    assert do.api_get("/api/dut_outputs/changes", {}, None)[0] == 501
+    cfg = _cfg()
+    rec = do.Recorder(cfg, do.Expander(cfg, bus_factory=lambda n: FakeBus([0x0000, 0x0001])), clock=Clock())
+    rec.poll_once()
+    rec.poll_once()
+    st, body = do.api_get("/api/dut_outputs/state", {}, rec)
+    assert st == 200 and body["ok"] and body["outputs"]["in1"] == 1
+    st, body = do.api_get("/api/dut_outputs/changes", {"since": ["0"]}, rec)
+    assert st == 200 and [c["output"] for c in body["changes"]] == ["in1"]
+    st, body = do.api_get("/api/dut_outputs/changes", {"since": ["nan"]}, rec)
+    assert st == 400 and not body["ok"]
