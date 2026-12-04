@@ -34,6 +34,7 @@ import tls_mirror_controller
 import ap_egress
 import api_auth
 import capture_controller
+import bench_i2c
 import dac_mcp4728
 import dut_outputs
 import stim_switches
@@ -6262,11 +6263,29 @@ def main():
     API_TOKEN = api_auth.load_token()
     if API_TOKEN is None:
         print(f"[portal] no valid API token in {api_auth.TOKEN_FILE}: /api/* refused except GET /api/info", flush=True)
+    # villa-3 (S6): one I2C address, one owner. Configs are read once here; a
+    # device sharing a (bus, address) with another is refused below (bench_i2c).
+    def _cfg_or_none(load, path):
+        try:
+            return load(path)
+        except Exception:
+            return None                   # the device's own block reports the error
+    try:
+        import signal_generator
+        _siggen_cfg = signal_generator._load_config()
+    except Exception:
+        _siggen_cfg = None                # its default: Si5351 off
+    I2C_CLASHES = bench_i2c.safe_clashes(
+        _siggen_cfg, _cfg_or_none(dac_mcp4728.load_config, DAC_CONFIG_FILE),
+        _cfg_or_none(dut_outputs.load_config, DUT_OUTPUTS_CONFIG_FILE),
+        _cfg_or_none(stim_switches.load_config, STIM_CONFIG_FILE))
     # villa-3 (CR-TB-20): the DAC starts at its configured defaults (bench-dac); if
     # the config is absent, disabled or wrong, or the DAC does not answer, the
     # capability is not reported.
     try:
         cfg = dac_mcp4728.load_config(DAC_CONFIG_FILE)
+        if cfg is not None and bench_i2c.DAC in I2C_CLASHES:
+            raise dac_mcp4728.DacConfigError(I2C_CLASHES[bench_i2c.DAC])
         if cfg is not None:
             # the signal generator's effective config (its defaults when no file)
             try:
@@ -6287,6 +6306,8 @@ def main():
     # polled from here on (bench-salidas-dut); any failure leaves it unreported.
     try:
         cfg = dut_outputs.load_config(DUT_OUTPUTS_CONFIG_FILE)
+        if cfg is not None and bench_i2c.DUT_OUTPUTS in I2C_CLASHES:
+            raise dut_outputs.OutputsConfigError(I2C_CLASHES[bench_i2c.DUT_OUTPUTS])
         if cfg is not None:
             rec = dut_outputs.Recorder(cfg, dut_outputs.Expander(cfg))
             rec.start()
@@ -6297,6 +6318,8 @@ def main():
     # reset state, then only the configured pins become outputs.
     try:
         cfg = stim_switches.load_config(STIM_CONFIG_FILE)
+        if cfg is not None and bench_i2c.STIM in I2C_CLASHES:
+            raise stim_switches.StimConfigError(I2C_CLASHES[bench_i2c.STIM])
         if cfg is not None:
             sw = stim_switches.Switches(cfg)
             sw.start()

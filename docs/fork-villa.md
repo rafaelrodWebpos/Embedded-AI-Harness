@@ -325,6 +325,41 @@ ip_forward restored, closed state on failure).
 * Not yet measured on the bench: the real edge error under load is the first
   thing to check when the parts arrive (agua `llegada-piezas.md` §7).
 
+### villa-3 after the S6 review (2026-12-04)
+
+Independent read-only review of villa-3 (6dffd70..32ea866): nothing critical or
+high; no LAN or Pi service opened to the DUTs; every new route behind the token.
+Fixed:
+
+* **Si5351 off by default (medium).** The signal generator's Si5351 is used only
+  when `signalgen.json` says `"si5351": {"enabled": true}`; without that its
+  address (0x60, also the MCP4728's) is never probed or written. A bench that
+  really has a Si5351 must set it, and then a DAC at the same bus and address
+  is refused.
+* **One I²C address, one owner (medium + low).** `pi/bench_i2c.py`: at portal
+  start-up the Si5351 (if enabled), the DAC, the DUT-outputs expander and the
+  stimulus expanders are compared; every villa-3 device sharing a (bus,
+  address) with another is refused and its capability not reported (the fixed
+  reserved lists stay as well).
+* **Way back zeroes a disabled DAC (low).** `dac_mcp4728.py --zero <dac.json>
+  [<signalgen.json>]` zeroes the DAC at the bus and address in `dac.json` even
+  when it is disabled (bus 1, 0x60 if missing or invalid); if no DAC answers it
+  says so and goes on. It writes nothing when the Si5351 is enabled at that
+  same pair. A Si5351 wired at 0x60 but left disabled would receive those four
+  frames: enable it in `signalgen.json` if one is ever wired.
+
+Known and accepted (low):
+
+* **Meter train catch-up.** If the train's thread is held back (load, a long
+  I²C transfer), the overdue edges are written back to back, not at their
+  period; each counts in `late`, so a test sees it. The last 2 ms before each
+  edge spin on the CPU: a 1 h train at a short period keeps one core busy.
+  The lock is taken per write only, so the portal never hangs.
+* **VDD-referenced DAC channels trust `vdd_v`.** A channel with the VDD
+  reference scales with the real supply: if VDD is above the configured
+  `vdd_v`, the output can pass `max_v` by the same ratio. Measure VDD when
+  wiring; channels that feed 3.3 V circuits use the internal reference.
+
 ## Install on the Pi
 
 0. **Snapshot** (needed by the way back), as root on the Pi:

@@ -144,6 +144,7 @@ cp "$SCRIPT_DIR/sniffer.py"                 /usr/local/bin/sniffer.py
 cp "$SCRIPT_DIR/ap_egress.py"               /usr/local/bin/ap_egress.py
 cp "$SCRIPT_DIR/dns_override.py"            /usr/local/bin/dns_override.py
 cp "$SCRIPT_DIR/capture_controller.py"      /usr/local/bin/capture_controller.py
+cp "$SCRIPT_DIR/bench_i2c.py"               /usr/local/bin/bench_i2c.py
 cp "$SCRIPT_DIR/dac_mcp4728.py"             /usr/local/bin/dac_mcp4728.py
 cp "$SCRIPT_DIR/dut_outputs.py"             /usr/local/bin/dut_outputs.py
 cp "$SCRIPT_DIR/stim_switches.py"           /usr/local/bin/stim_switches.py

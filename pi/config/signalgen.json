@@ -1,5 +1,6 @@
 {
   "si5351": {
+    "enabled": false,
     "bus": 1,
     "address": 96,
     "default_channel": 0
