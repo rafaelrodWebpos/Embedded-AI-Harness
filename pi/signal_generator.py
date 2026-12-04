@@ -17,8 +17,9 @@ generator works without it.
 
 Hardware detection:
     * Si5351 is probed via I²C at start-up.  If the device does not ACK,
-      the generator falls back to the GPCLK backend.  ``"enabled": false`` in
-      its config section skips the probe (villa-3: a DAC at the same address).
+      the generator falls back to the GPCLK backend.  villa-3 (S6): the
+      Si5351 is OFF unless its section says ``"enabled": true`` — off, its
+      address is never touched (an MCP4728 DAC also answers at 0x60).
     * PE4302 is treated as present only if its ``enabled`` flag is set in
       the config; attenuator calls return a clean error when missing.
 
@@ -38,7 +39,7 @@ from pe4302 import PE4302, PE4302Error
 from si5351 import Si5351
 
 _DEFAULT_CONFIG: dict[str, Any] = {
-    "si5351": {"bus": 1, "address": 0x60, "default_channel": 0},
+    "si5351": {"enabled": False, "bus": 1, "address": 0x60, "default_channel": 0},
     "gpclk": {"default_pin": 5},
     "pe4302": {
         "enabled": True,
@@ -171,9 +172,9 @@ class SignalGenerator:
 
     def _detect_hardware(self) -> dict[str, bool]:
         si_cfg = self._config.get("si5351", {})
-        # villa-3 (CR-TB-20): "enabled": false keeps the Si5351 backend off and
-        # never touches its address (an MCP4728 DAC also answers at 0x60).
-        si_present = bool(si_cfg.get("enabled", True)) and Si5351.probe(
+        # villa-3 (S6): the Si5351 backend is off unless "enabled": true; off, its
+        # address is never touched (an MCP4728 DAC also answers at 0x60).
+        si_present = si_cfg.get("enabled") is True and Si5351.probe(
             si_cfg.get("bus", 1), si_cfg.get("address", 0x60))
         return {"si5351": si_present, "gpclk": True}
 

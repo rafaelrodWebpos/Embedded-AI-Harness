@@ -62,8 +62,10 @@ def test_shipped_example_is_valid_and_disabled():
     assert cfg["channels"][2]["max_v"] <= 3.3          # the follower channel never above 3.3 V
     assert cfg["channels"][2]["reference"] == "internal"   # 3.3 V circuits: independent of VDD
     assert cfg["bus"] == 1 and cfg["address"] == 0x60  # hardware I2C, behind the level shifter
-    assert dac.si5351_conflict(cfg, None)              # refused while the Si5351 is enabled (default)
-    assert not dac.si5351_conflict(cfg, {"si5351": {"enabled": False}})
+    assert not dac.si5351_conflict(cfg, None)          # S6: the Si5351 is off by default
+    assert dac.si5351_conflict(cfg, {"si5351": {"enabled": True}})       # refused when enabled
+    sg = json.loads((EXAMPLE.parent / "signalgen.json").read_text())
+    assert sg["si5351"]["enabled"] is False and not dac.si5351_conflict(cfg, sg)
 
 
 @pytest.mark.parametrize("over", [
@@ -126,11 +128,12 @@ def test_internal_reference_frame_and_codes():
 
 
 @pytest.mark.parametrize("siggen, conflict", [
-    (None, True),                                         # signal generator default: bus 1, 0x60
-    ({}, True),
-    ({"si5351": {"bus": 1, "address": 0x60}}, True),
-    ({"si5351": {"bus": 1, "address": 0x61}}, False),
-    ({"si5351": {"bus": 3, "address": 0x60}}, False),
+    (None, False),                                        # S6: the Si5351 is off by default
+    ({}, False),
+    ({"si5351": {"bus": 1, "address": 0x60}}, False),     # no "enabled": off
+    ({"si5351": {"enabled": "yes", "bus": 1, "address": 0x60}}, False),   # only literal true
+    ({"si5351": {"enabled": True, "bus": 1, "address": 0x61}}, False),
+    ({"si5351": {"enabled": True, "bus": 3, "address": 0x60}}, False),
     ({"si5351": {"enabled": True, "bus": 1, "address": 0x60}}, True),    # PM 2026-12-02: enabled → refused
     ({"si5351": {"enabled": False, "bus": 1, "address": 0x60}}, False),  # disabled → DAC on bus 1 at 0x60
     ({"si5351": {"enabled": False}}, False),
@@ -172,12 +175,13 @@ def test_zero_all_writes_zero_everywhere():
     assert [(c, data) for _, c, data in bus.writes] == [(0x40 | ch << 1, [0, 0]) for ch in range(4)]
 
 
-@pytest.mark.parametrize("enabled, probed", [(True, True), (False, False)])
+@pytest.mark.parametrize("enabled, probed", [(True, True), (False, False), (None, False), ("true", False)])
 def test_signal_generator_skips_si5351_probe_when_disabled(monkeypatch, enabled, probed):
     import signal_generator as sg
     calls = []
     monkeypatch.setattr(sg.Si5351, "probe", staticmethod(lambda bus, addr: calls.append((bus, addr)) or True))
-    gen = sg.SignalGenerator({"si5351": {"enabled": enabled, "bus": 1, "address": 0x60},
+    si = {"bus": 1, "address": 0x60} if enabled is None else {"enabled": enabled, "bus": 1, "address": 0x60}
+    gen = sg.SignalGenerator({"si5351": si,
                               "gpclk": {"default_pin": 5}, "pe4302": {"enabled": False}})
     assert bool(calls) is probed
     assert gen.hardware_status()["si5351"] is probed

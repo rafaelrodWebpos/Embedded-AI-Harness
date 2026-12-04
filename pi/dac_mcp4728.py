@@ -38,6 +38,7 @@ CHANNELS = 4
 FULL_SCALE = 4096          # 12-bit
 MAX_CODE = FULL_SCALE - 1
 DEFAULT_ADDRESS = 0x60     # MCP4728 factory address
+ADDRESS_MIN, ADDRESS_MAX = 0x60, 0x67
 MULTI_WRITE = 0x40         # C2 C1 W1 W2 = 0 1 0 0 0 (Multi-Write, DAC registers only)
 INTERNAL_FS_V = 4.096      # internal 2.048 V reference, gain x2
 REFERENCES = ("vdd", "internal")
@@ -216,12 +217,12 @@ class Mcp4728:
 def si5351_conflict(config, signalgen):
     """True when the signal generator's Si5351 is enabled in its effective config
     on the DAC's bus and address (both chips come at 0x60): the DAC is then
-    refused. The Si5351 is enabled unless its section says "enabled": false
-    (the signal generator's default: enabled, bus 1, 0x60)."""
+    refused. villa-3 (S6): the Si5351 is enabled only when its section says
+    "enabled": true (the signal generator's default: off)."""
     si = signalgen.get("si5351") if isinstance(signalgen, dict) else None
     if not isinstance(si, dict):
         si = {}
-    if si.get("enabled", True) is False:
+    if si.get("enabled") is not True:
         return False
     return si.get("bus", 1) == config["bus"] and si.get("address", 0x60) == config["address"]
 
@@ -233,13 +234,52 @@ def zero_all(config, bus_factory=None):
         dac.write(ch, 0)
 
 
+def zero_target(data, signalgen=None):
+    """(bus, address) to zero on the way back, from dac.json's raw content even when
+    it is disabled or invalid (S6: a DAC used and then disabled keeps its last
+    output while powered). Defaults bus 1, 0x60 for anything missing or wrong.
+    None when the signal generator's Si5351 is enabled at that same pair: the
+    frames would reach the Si5351, so nothing is written."""
+    data = data if isinstance(data, dict) else {}
+    bus, addr = data.get("bus", 1), data.get("address", DEFAULT_ADDRESS)
+    if isinstance(bus, bool) or not isinstance(bus, int) or bus < 0:
+        bus = 1
+    if isinstance(addr, bool) or not isinstance(addr, int) or not ADDRESS_MIN <= addr <= ADDRESS_MAX:
+        addr = DEFAULT_ADDRESS
+    if si5351_conflict({"bus": bus, "address": addr}, signalgen):
+        return None
+    return bus, addr
+
+
+def zero_raw(bus, address, bus_factory=None):
+    """Every channel to 0 V at (bus, address), VDD reference, code 0. OSError if no
+    DAC answers."""
+    zero_all({"bus": bus, "address": address, "vdd_v": 5.0, "channels": {}}, bus_factory)
+
+
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) != 3 or sys.argv[1] != "--zero":
-        sys.exit("usage: dac_mcp4728.py --zero <dac.json>")
-    cfg = load_config(sys.argv[2])
-    if cfg is None:
-        print("DAC not enabled: nothing to do")
+    if len(sys.argv) not in (3, 4) or sys.argv[1] != "--zero":
+        sys.exit("usage: dac_mcp4728.py --zero <dac.json> [<signalgen.json>]")
+    try:
+        with open(sys.argv[2]) as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        raw = {}
+    sg = None
+    if len(sys.argv) == 4:
+        try:
+            with open(sys.argv[3]) as f:
+                sg = json.load(f)
+        except (OSError, ValueError):
+            sg = None
+    target = zero_target(raw, sg)
+    if target is None:
+        print("DAC not zeroed: the signal generator's Si5351 is enabled at the same bus and address")
     else:
-        zero_all(cfg)
-        print("DAC: every channel at 0 V")
+        try:
+            zero_raw(*target)
+        except (OSError, DacConfigError) as e:
+            print(f"no DAC answered on bus {target[0]} at 0x{target[1]:02x} ({e}): nothing to do")
+        else:
+            print(f"DAC on bus {target[0]} at 0x{target[1]:02x}: every channel at 0 V")
