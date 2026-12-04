@@ -252,9 +252,16 @@ def zero_target(data, signalgen=None):
 
 
 def zero_raw(bus, address, bus_factory=None):
-    """Every channel to 0 V at (bus, address), VDD reference, code 0. OSError if no
-    DAC answers."""
-    zero_all({"bus": bus, "address": address, "vdd_v": 5.0, "channels": {}}, bus_factory)
+    """Every channel to 0 V at (bus, address), VDD reference, code 0. Returns how
+    many channels were written before the first failure (CHANNELS = all; 0 = no
+    DAC answered)."""
+    dac = Mcp4728({"bus": bus, "address": address, "vdd_v": 5.0, "channels": {}}, bus_factory)
+    for ch in range(CHANNELS):
+        try:
+            dac.write(ch, 0)
+        except OSError:
+            return ch
+    return CHANNELS
 
 
 if __name__ == "__main__":
@@ -278,8 +285,13 @@ if __name__ == "__main__":
         print("DAC not zeroed: the signal generator's Si5351 is enabled at the same bus and address")
     else:
         try:
-            zero_raw(*target)
+            done = zero_raw(*target)
         except (OSError, DacConfigError) as e:
-            print(f"no DAC answered on bus {target[0]} at 0x{target[1]:02x} ({e}): nothing to do")
+            sys.exit(f"DAC zero failed on bus {target[0]} at 0x{target[1]:02x}: {e}")
+        if done == 0:
+            print(f"no DAC answered on bus {target[0]} at 0x{target[1]:02x}: nothing to do")
+        elif done < CHANNELS:
+            sys.exit(f"DAC on bus {target[0]} at 0x{target[1]:02x} answered, but only "
+                     f"{done} of {CHANNELS} channels were zeroed")
         else:
             print(f"DAC on bus {target[0]} at 0x{target[1]:02x}: every channel at 0 V")

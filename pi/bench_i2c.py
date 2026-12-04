@@ -34,6 +34,17 @@ def claims(siggen=None, dac=None, dut=None, stim=None):
     return out
 
 
+def safe_clashes(siggen=None, dac=None, dut=None, stim=None):
+    """clashes(), but never raises: if the configs cannot be compared (e.g. a
+    malformed bus or address in signalgen.json), every villa-3 device is refused
+    and the portal still starts."""
+    try:
+        return clashes(siggen, dac, dut, stim)
+    except Exception as e:
+        reason = f"I2C addresses cannot be checked ({type(e).__name__}): fix the configs"
+        return {DAC: reason, DUT_OUTPUTS: reason, STIM: reason}
+
+
 def clashes(siggen=None, dac=None, dut=None, stim=None):
     """{owner: "reason"} for every owner sharing a (bus, address) with another owner."""
     seen = {}

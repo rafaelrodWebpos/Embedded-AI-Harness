@@ -6275,7 +6275,7 @@ def main():
         _siggen_cfg = signal_generator._load_config()
     except Exception:
         _siggen_cfg = None                # its default: Si5351 off
-    I2C_CLASHES = bench_i2c.clashes(
+    I2C_CLASHES = bench_i2c.safe_clashes(
         _siggen_cfg, _cfg_or_none(dac_mcp4728.load_config, DAC_CONFIG_FILE),
         _cfg_or_none(dut_outputs.load_config, DUT_OUTPUTS_CONFIG_FILE),
         _cfg_or_none(stim_switches.load_config, STIM_CONFIG_FILE))

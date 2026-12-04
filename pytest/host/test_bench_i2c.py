@@ -47,7 +47,7 @@ def test_portal_refuses_each_device_on_a_clash():
     for name, err in (("DAC", "dac_mcp4728.DacConfigError"), ("DUT_OUTPUTS", "dut_outputs.OutputsConfigError"),
                       ("STIM", "stim_switches.StimConfigError")):
         assert f"bench_i2c.{name} in I2C_CLASHES:\n            raise {err}(I2C_CLASHES[bench_i2c.{name}])" in src
-    assert src.index("I2C_CLASHES = bench_i2c.clashes(") < src.index("dac = dac_mcp4728.Mcp4728(cfg)")
+    assert src.index("I2C_CLASHES = bench_i2c.safe_clashes(") < src.index("dac = dac_mcp4728.Mcp4728(cfg)")
     assert 'cp "$SCRIPT_DIR/bench_i2c.py"' in (CONFIG.parent / "install.sh").read_text()
     back = (CONFIG.parent / "scripts" / "harness-volver-original.sh").read_text()
     assert "/usr/local/bin/bench_i2c.py" in back and "bench-pulsos-medidor" in back
@@ -76,9 +76,23 @@ class Bus:
         self.writes.append((addr, cmd, list(data)))
 
 
-def test_zero_raw_writes_zero_on_every_channel_or_raises():
+def test_zero_raw_counts_channels_written():
     bus = Bus(1)
-    dac.zero_raw(1, 0x61, bus_factory=lambda n: bus)
+    assert dac.zero_raw(1, 0x61, bus_factory=lambda n: bus) == 4
     assert bus.writes == [(0x61, 0x40 | ch << 1, [0, 0]) for ch in range(4)]
-    with pytest.raises(OSError):
-        dac.zero_raw(1, 0x60, bus_factory=lambda n: Bus(1, fail=True))
+    assert dac.zero_raw(1, 0x60, bus_factory=lambda n: Bus(1, fail=True)) == 0     # no DAC: not an error
+    half = Bus(1)
+    orig = half.write_i2c_block_data
+    half.write_i2c_block_data = lambda a, c, d: orig(a, c, d) if len(half.writes) < 2 else (_ for _ in ()).throw(OSError("nack"))
+    assert dac.zero_raw(1, 0x60, bus_factory=lambda n: half) == 2                  # answered, then failed
+
+
+@pytest.mark.parametrize("sg", [{"si5351": {"enabled": True, "bus": "1"}},
+                                {"si5351": {"enabled": True, "bus": [1]}},
+                                {"si5351": {"enabled": True, "address": {}}}])
+def test_malformed_siggen_refuses_villa3_but_does_not_raise(sg):
+    d = {"bus": 1, "address": 0x60}
+    stim = {"bus": 1, "loops": {1: {"address": 0x20}}, "limits": {}, "inputs": {}}
+    c = bi.safe_clashes(sg, d, {"bus": 1, "address": 0x22}, stim)
+    assert set(c) == {bi.DAC, bi.DUT_OUTPUTS, bi.STIM}
+    assert bi.safe_clashes(None, d) == {}
