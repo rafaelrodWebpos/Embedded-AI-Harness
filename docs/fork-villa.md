@@ -140,7 +140,7 @@ ip_forward restored, closed state on failure).
 * `pi/dac_mcp4728.py`; config `/etc/rfc2217/dac.json` (installed **disabled** from
   `pi/config/dac.json`). What each channel drives and its `max_v` are bench wiring
   facts written there by the owner; the example is the CR-TB-20 wiring (pressure
-  0–5 V, battery-voltage input, loop reference through an MCP6002 follower at 3.3 V).
+  0–5 V, battery-voltage input, loop reference through an MCP6002 follower at 3.3 V — channel 2, label `vref lazos`, `max_v` 3.3: 5 V is refused with 400 and nothing is written).
 * Only configured channels can be set; a value above `max_v` or below 0 is refused
   (400), never clamped. Rounding to a DAC code never goes above `max_v`.
 * Accuracy: a `vdd` channel is exactly as good as VDD (write the measured 5 V rail
