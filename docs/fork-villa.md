@@ -178,12 +178,14 @@ ip_forward restored, closed state on failure).
   | 5 V | MCP4728 DAC (CR-TB-20) | 0x60 (factory) |
   | 5 V | MCP23017 #1, CD4066BE of the 8 loops (CR-TB-16), loops 1–4 | 0x20 (000) |
   | 5 V | MCP23017 #2, CD4066BE of the 8 loops (CR-TB-16), loops 5–8 | 0x21 (001) |
-  | 5 V | MCP23017 #3, CD4066BE of the valve limits (force and cut, CR-TB-17) and float, mains, button (CR-TB-18) — 7 switches | 0x23 (011) |
+  | 5 V | MCP23017 #3, CD4066BE of the valve limits (force and cut, CR-TB-17), float, mains, button (CR-TB-18) and meter (CR-TB-27) — 8 switches | 0x23 (011) |
 
   Switch count (owner, 2026-12-02): 24 for the loops (3 per loop: series =
   open, parallel resistor = wet, short) + 4 for the valve limits + float + mains
   + button = 31; one expander per side of the 80–90 % rule, so a third one on
   the 5 V side. One MCP23017 of the five bought is a spare.
+  CR-TB-27 (2026-12-04) adds the meter switch, **proposed** on 0x23 pin 7
+  (32 switches, 0x23 at 8 of 16 pins): the owner confirms it with the wiring.
 
   The CD4066BE run at 5 V, driven by the 5 V MCP23017s. No two devices share an
   address (MCP23017 range 0x20–0x27, MCP4728 0x60–0x67); the four MCP23017s (0x20, 0x21, 0x22, 0x23) must
@@ -293,6 +295,35 @@ ip_forward restored, closed state on failure).
   acknowledge is counted in `pulse_errors` and the state shows the truth.
 * After a power cut, before the portal starts, the pull-downs leave every input
   `abierto` (for `red` in the example: mains absent).
+
+### villa-3: `bench-pulsos-medidor` (CR-TB-27, 2026-12-04) — not installed
+
+| Capability (villa-3) | API | What it does |
+|---|---|---|
+| `bench-pulsos-medidor` | `POST /api/stim/meter {"count": 1-1000, "close_ms": 3-1000, "period_ms": 4-60000, "bounces": 0-5, "bounce_ms": 2-5}` → `duration_s`; `GET /api/stim/meter` → `running`, `count`, `sent`, `max_error_ms`, `late`, `errors`, `tolerance_ms`; `POST /api/stim/meter/stop` | A train of dry-contact closures on the DUT's meter input (GPIO18 to GND), with programmable bounces at each edge |
+
+* Same module and config: a fourth input `medidor` in `stim.json` (example: 0x23
+  pin 7), a CD4066 switch across GPIO18 and the DUT's GND. Its control comes
+  from the MCP23017 on the 5 V side (the CD4066 at 5 V needs ≥ 3.5 V on its
+  control, which a Pi GPIO cannot give); the contact is isolated from the Pi.
+  `reset` must be `abierto` (a meter's reed is open at rest).
+* A bounce is an opening of `bounce_ms` then a closing of `bounce_ms`, after
+  the leading edge and before the trailing one, inside `close_ms`
+  (`4 × bounces × bounce_ms < close_ms`). `close_ms < period_ms`; a train is
+  at most 1 h.
+* Timing: each edge at an absolute deadline from the train's start (no drift);
+  the thread sleeps until 2 ms before it and then spins. The error of every edge
+  is measured after its I²C write is acknowledged: `max_error_ms` is the worst,
+  `late` counts edges more than 2 ms late (CR-TB-27 asks ± 2 ms).
+  `duration_s` is `count × period_ms`: the last opening comes `period_ms −
+  close_ms` earlier, so it is an upper bound. A test must
+  read `late == 0` before trusting a count near the 50 ms threshold; Linux is not
+  real time and the bench says so instead of hiding it.
+* One train at a time (409); no `pulse` on `medidor` while it runs. Setting
+  `medidor`, `meter/stop` and `reset` end it (contact open). A failed write
+  stops the train, counts in `errors` and tries to leave the contact open.
+* Not yet measured on the bench: the real edge error under load is the first
+  thing to check when the parts arrive (agua `llegada-piezas.md` §7).
 
 ## Install on the Pi
 

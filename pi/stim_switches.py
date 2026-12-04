@@ -1,4 +1,4 @@
-"""villa-3 (CR-TB-16, CR-TB-17): stimulus switches — CD4066 analog switches
+"""villa-3 (CR-TB-16, CR-TB-17, CR-TB-18, CR-TB-27): stimulus switches — CD4066 analog switches
 driven by MCP23017 outputs on the 5 V side of the bench's I²C bus 1.
 
 `bench-lazos-fuga` (CR-TB-16): put each supervised leak loop of the DUT in
@@ -43,6 +43,12 @@ API: `GET /api/stim/inputs`, `POST /api/stim/input {"input": ..., "state":
 "cerrado"|"abierto"}`, `POST /api/stim/pulse {"input": ..., "ms": 10-60000}`
 (the opposite of the input's idle state for `ms`, then back to idle; one pulse
 at a time per input, 409 while one runs; setting the input ends its pulse).
+
+`bench-pulsos-medidor` (CR-TB-27): a fourth input, `medidor` (idle `abierto`),
+across the DUT's meter input (GPIO18 to GND). `POST /api/stim/meter {"count",
+"close_ms", "period_ms", "bounces", "bounce_ms"}` runs a train of closures in a
+thread (edges at absolute deadlines; each edge's error measured and reported);
+`GET /api/stim/meter`, `POST /api/stim/meter/stop`. See docs/fork-villa.md.
 
 `POST /api/stim/reset`: every loop back to `reset_state`, every limit to `real`,
 every input to its `reset` (a running pulse ends there too).
@@ -94,9 +100,17 @@ LIMIT_STATES = {                # (cut, force)
 }
 LIMIT_ROLES = ("cut", "force")
 LIMIT_RESET = "real"
-INPUTS = ("flotador", "red", "boton")
+INPUTS = ("flotador", "red", "boton", "medidor")
 INPUT_STATES = {"cerrado": (1,), "abierto": (0,)}
 PULSE_MS = (10, 60000)
+# bench-pulsos-medidor (CR-TB-27): trains of dry-contact closures on the "medidor" input
+METER_INPUT = "medidor"
+METER_LIMITS = {"count": (1, 1000), "close_ms": (3, 1000), "period_ms": (4, 60000),
+                "bounces": (0, 5), "bounce_ms": (0, 5)}
+METER_BOUNCE_MS = (2, 5)        # when bounces > 0
+METER_MAX_S = 3600              # longest train
+METER_TOLERANCE_MS = 2.0        # an edge written later than this is counted in "late"
+METER_SPIN_S = 0.002            # sleep until this close to an edge, then spin
 RESERVED_ADDRESSES = (0x22,)    # bench-salidas-dut: inputs only, never driven
 # kind -> (config key, id field, roles, states, capability)
 KINDS = {
@@ -164,6 +178,8 @@ def parse_config(data):
                 if not isinstance(reset, str) or reset not in INPUT_STATES:
                     raise StimConfigError(f"input {n}: reset must be one of {sorted(INPUT_STATES)}")
                 chans[n]["reset"] = reset
+                if n == METER_INPUT and reset != "abierto":
+                    raise StimConfigError("input medidor: reset must be abierto (the meter's contact is open at rest)")
         out[key] = chans
     if not any(out[KINDS[k][0]] for k in KINDS):
         raise StimConfigError("no loop, limit or input configured")
@@ -183,7 +199,10 @@ def load_config(path):
 
 def capabilities(config):
     """The capabilities this config provides (a kind with no channel: none)."""
-    return [KINDS[k][4] for k in KINDS if config[KINDS[k][0]]]
+    caps = [KINDS[k][4] for k in KINDS if config[KINDS[k][0]]]
+    if METER_INPUT in config["inputs"]:
+        caps.append("bench-pulsos-medidor")
+    return caps
 
 
 def _channels(config):
@@ -244,6 +263,52 @@ def parse_loop_request(body, config):
     return parse_request("loop", body, config)
 
 
+def parse_meter_request(body, config):
+    """`{"count", "close_ms", "period_ms", "bounces", "bounce_ms"}` -> dict. ValueError -> 400.
+    Bounces sit inside `close_ms`: 2 × bounces × bounce_ms at each edge, leaving a steady close."""
+    if METER_INPUT not in config["inputs"]:
+        raise ValueError("input medidor not configured")
+    if not isinstance(body, dict):
+        raise ValueError("body must be a JSON object")
+    out = {}
+    for key, (lo, hi) in METER_LIMITS.items():
+        v = body.get(key, 0 if key in ("bounces", "bounce_ms") else None)
+        if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+            raise ValueError(f"{key} must be an integer {lo}-{hi}")
+        out[key] = v
+    if out["close_ms"] >= out["period_ms"]:
+        raise ValueError("close_ms must be below period_ms (the contact must open between closures)")
+    if out["bounces"]:
+        lo, hi = METER_BOUNCE_MS
+        if not lo <= out["bounce_ms"] <= hi:
+            raise ValueError(f"bounce_ms must be {lo}-{hi} when bounces > 0")
+        if 4 * out["bounces"] * out["bounce_ms"] >= out["close_ms"]:
+            raise ValueError("bounces do not fit: 4 × bounces × bounce_ms must be below close_ms")
+    if out["count"] * out["period_ms"] > METER_MAX_S * 1000:
+        raise ValueError(f"train longer than {METER_MAX_S} s")
+    return out
+
+
+def meter_schedule(count, close_ms, period_ms, bounces=0, bounce_ms=0):
+    """[(ms from the start, closed, end_of_closure)] for a train. Each closure starts at
+    i × period_ms; with bounces, each edge is followed (start) or preceded (end) by
+    `bounces` openings of `bounce_ms`, each then closed for `bounce_ms`, inside close_ms."""
+    ev = []
+    b = bounce_ms if bounces else 0
+    for i in range(count):
+        t = i * period_ms
+        ev.append((t, True, False))
+        for k in range(bounces):                       # leading bounces: open, close
+            ev.append((t + (2 * k + 1) * b, False, False))
+            ev.append((t + (2 * k + 2) * b, True, False))
+        e = t + close_ms - 2 * bounces * b
+        for k in range(bounces):                       # trailing bounces: open, close
+            ev.append((e + 2 * k * b, False, False))
+            ev.append((e + (2 * k + 1) * b, True, False))
+        ev.append((t + close_ms, False, True))
+    return ev
+
+
 class Switches:
     """The 5 V expanders, with a shadow of each output latch."""
 
@@ -254,6 +319,9 @@ class Switches:
         self._olat = {a: 0 for a in self._masks}
         self.states = {c: None for c in _channels(config)}
         self._pulses = {}               # input -> generation of the running pulse
+        self.meter = {"running": False, "count": 0, "sent": 0, "max_error_ms": 0.0,
+                      "late": 0, "errors": 0}
+        self._meter_gen = 0
         self.pulse_errors = 0           # pulse ends the expander did not acknowledge
         self._gen = 0
         if bus_factory is None:
@@ -327,6 +395,8 @@ class Switches:
             before = self.states[(kind, n)]
             if kind == "input":
                 self._pulses.pop(n, None)
+                if n == METER_INPUT:
+                    self._end_meter()
             addr = self.config[KINDS[kind][0]][n]["address"]
             self._commit(addr, self._plan([(kind, n, state)])[addr])
             return before
@@ -338,6 +408,7 @@ class Switches:
         """Every channel to its reset state: one OLAT transfer per expander."""
         with self._lock:
             self._pulses.clear()
+            self._end_meter()
             new = self._plan(self._reset_targets())
             for addr in self._masks:
                 self._commit(addr, new[addr])
@@ -347,7 +418,7 @@ class Switches:
         (button: a press; mains with idle `cerrado`: a timed cut). Returns the
         pulse state, or None (nothing written) while a pulse already runs on it."""
         with self._lock:
-            if n in self._pulses:
+            if n in self._pulses or (n == METER_INPUT and self.meter["running"]):
                 return None
             idle = self.config["inputs"][n]["reset"]
             state = "abierto" if idle == "cerrado" else "cerrado"
@@ -376,6 +447,84 @@ class Switches:
             except Exception:
                 self.pulse_errors += 1
 
+    def _end_meter(self):
+        """Under the lock: the running train (if any) writes nothing more."""
+        self._meter_gen += 1
+        self.meter["running"] = False
+
+    def meter_start(self, req, clock=None, sleep=None, thread=threading.Thread):
+        """Start a train (parse_meter_request's dict). Returns its duration in s,
+        or None (nothing written) while a train or a pulse runs on the meter input."""
+        import time
+        clock = clock or time.monotonic
+        sleep = sleep or time.sleep
+        events = meter_schedule(**req)
+        with self._lock:
+            if self.meter["running"] or METER_INPUT in self._pulses:
+                return None
+            self._meter_gen += 1
+            gen = self._meter_gen
+            self.meter = {"running": True, "count": req["count"], "sent": 0, "max_error_ms": 0.0,
+                          "late": 0, "errors": 0}
+        t = thread(target=self._run_meter, args=(gen, events, clock, sleep), daemon=True)
+        try:
+            t.start()
+        except Exception:
+            with self._lock:
+                if self._meter_gen == gen:
+                    self.meter["running"] = False
+            raise
+        return req["count"] * req["period_ms"] / 1000.0
+
+    def _run_meter(self, gen, events, clock, sleep):
+        """Each edge at an absolute deadline from the start (no drift): sleep until
+        METER_SPIN_S before it, then spin. The error of each edge is measured after
+        its write is acknowledged; a failed write stops the train, contact open."""
+        addr = self.config["inputs"][METER_INPUT]["address"]
+        t0 = clock()
+        for at_ms, closed, end in events:
+            deadline = t0 + at_ms / 1000.0
+            while True:
+                left = deadline - clock()
+                if left <= 0:
+                    break
+                sleep(left - METER_SPIN_S if left > METER_SPIN_S else 0)
+            with self._lock:
+                if self._meter_gen != gen:
+                    return
+                state = "cerrado" if closed else "abierto"
+                try:
+                    self._commit(addr, self._plan([("input", METER_INPUT, state)])[addr])
+                except Exception:
+                    self.meter["errors"] += 1
+                    self.meter["running"] = False
+                    try:
+                        self._commit(addr, self._plan([("input", METER_INPUT, "abierto")])[addr])
+                    except Exception:
+                        pass
+                    return
+                err = (clock() - deadline) * 1000.0
+                m = self.meter
+                m["max_error_ms"] = round(max(m["max_error_ms"], err), 3)
+                if err > METER_TOLERANCE_MS:
+                    m["late"] += 1
+                if end:
+                    m["sent"] += 1
+        with self._lock:
+            if self._meter_gen == gen:
+                self.meter["running"] = False
+
+    def meter_stop(self):
+        """End the train now, contact open."""
+        with self._lock:
+            self._end_meter()
+            addr = self.config["inputs"][METER_INPUT]["address"]
+            self._commit(addr, self._plan([("input", METER_INPUT, "abierto")])[addr])
+
+    def meter_status(self):
+        with self._lock:
+            return dict(self.meter, tolerance_ms=METER_TOLERANCE_MS)
+
     def status(self):
         with self._lock:
             states = dict(self.states)
@@ -389,9 +538,11 @@ class Switches:
         return out
 
 
-ROUTES = {"/api/stim/loops": "loop", "/api/stim/limits": "limit", "/api/stim/inputs": "input"}
+ROUTES = {"/api/stim/loops": "loop", "/api/stim/limits": "limit", "/api/stim/inputs": "input",
+          "/api/stim/meter": "input"}
 SET_ROUTES = {"/api/stim/loop": "loop", "/api/stim/limit": "limit", "/api/stim/input": "input",
-              "/api/stim/pulse": "input"}
+              "/api/stim/pulse": "input", "/api/stim/meter": "input", "/api/stim/meter/stop": "input"}
+METER_ROUTES = ("/api/stim/meter", "/api/stim/meter/stop")
 
 
 def parse_pulse_request(body, config):
@@ -416,6 +567,8 @@ def api(method, path, read_body, switches):
     if switches is None or (kind and not switches.config[KINDS[kind][0]]):
         cap = KINDS[kind][4] if kind else "stimulus switches"
         return 501, {"ok": False, "error": f"{cap} not available"}, None
+    if path in METER_ROUTES and kind:
+        return _meter_api(method, path, read_body, switches)
     if method == "GET" and kind:
         return 200, {"ok": True, **switches.status()}, None
     if method == "POST" and path == "/api/stim/pulse":
@@ -450,6 +603,35 @@ def api(method, path, read_body, switches):
         return 502, {"ok": False, "error": f"switch write failed: {e}", **switches.status()}, \
             f"stimulus {what} failed: {e}"
     return 200, {"ok": True, **switches.status()}, f"stimulus {line}"
+
+
+def _meter_api(method, path, read_body, switches):
+    if METER_INPUT not in switches.config["inputs"]:
+        return 501, {"ok": False, "error": "bench-pulsos-medidor not available"}, None
+    if method == "GET":
+        return 200, {"ok": True, **switches.meter_status()}, None
+    if path == "/api/stim/meter/stop":
+        try:
+            switches.meter_stop()
+        except Exception as e:
+            return 502, {"ok": False, "error": f"switch write failed: {e}", **switches.meter_status()}, \
+                f"meter train stop failed: {e}"
+        return 200, {"ok": True, **switches.meter_status()}, "meter train stopped, contact open"
+    try:
+        req = parse_meter_request(read_body(), switches.config)
+    except ValueError as e:
+        return 400, {"ok": False, "error": str(e)}, f"meter train refused: {e}"
+    try:
+        duration = switches.meter_start(req)
+    except Exception as e:
+        return 502, {"ok": False, "error": f"meter train failed to start: {e}", **switches.meter_status()}, \
+            f"meter train failed to start: {e}"
+    if duration is None:
+        return 409, {"ok": False, "error": "a train or a pulse is already running on medidor",
+                     **switches.meter_status()}, "meter train refused: one already running"
+    return 200, {"ok": True, "duration_s": duration, **switches.meter_status()}, \
+        (f"meter train: {req['count']} × {req['close_ms']}/{req['period_ms']} ms, "
+         f"{req['bounces']} × {req['bounce_ms']} ms bounces")
 
 
 def _off(bus, addr):
