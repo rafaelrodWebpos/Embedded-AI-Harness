@@ -1,6 +1,7 @@
-"""villa-3 (CR-TB-16): bench-lazos-fuga pure logic — config, switch bits, start order, routes."""
+"""villa-3 (CR-TB-16…18, 27): bench-lazos-fuga pure logic — config, switch bits, start order, routes."""
 import json
 import pathlib
+import types
 
 import pytest
 
@@ -52,11 +53,12 @@ def test_shipped_example_is_valid_and_disabled():
     assert cfg["reset_state"] == "seca"
     assert {lp["address"] for n, lp in cfg["loops"].items() if n <= 4} == {0x20}   # owner's map
     assert {lp["address"] for n, lp in cfg["loops"].items() if n > 4} == {0x21}
-    assert st.output_masks(cfg) == {0x20: 0x0FFF, 0x21: 0x0FFF, 0x23: 0x007F}      # 12 + 12 + 4 limits + 3 inputs
+    assert st.output_masks(cfg) == {0x20: 0x0FFF, 0x21: 0x0FFF, 0x23: 0x00FF}      # 12 + 12 + 4 limits + 4 inputs
     assert sorted(cfg["limits"]) == ["abierta", "cerrada"]
-    assert st.capabilities(cfg) == ["bench-lazos-fuga", "bench-finales-valvula", "bench-entradas-digitales"]
+    assert st.capabilities(cfg) == ["bench-lazos-fuga", "bench-finales-valvula", "bench-entradas-digitales",
+                                     "bench-pulsos-medidor"]
     assert {n: i["reset"] for n, i in cfg["inputs"].items()} == {"flotador": "abierto", "red": "cerrado",
-                                                                  "boton": "abierto"}
+                                                                  "boton": "abierto", "medidor": "abierto"}
 
 
 def test_disabled_or_absent_is_none(tmp_path):
@@ -448,3 +450,158 @@ def test_pulse_route(monkeypatch):
     assert sw.status()["pulsing"] == ["boton"]                      # the failed one is not stuck
     assert st.api("POST", "/api/stim/pulse", lambda: {"input": "flotador", "ms": 100}, sw)[0] == 200
     assert st.api("POST", "/api/stim/pulse", lambda: {"input": "boton", "ms": 100}, None)[0] == 501
+
+
+# --- bench-pulsos-medidor (CR-TB-27) ---
+
+def _mcfg():
+    return _cfg(loops=[], inputs=[{"input": "boton", "address": 0x23, "contact": 6},
+                                  {"input": "medidor", "address": 0x23, "contact": 7}])
+
+
+class FakeClock:
+    """Time moves only when the train sleeps, and by `write_ms` per bus write."""
+    def __init__(self, bus=None, write_ms=0.0):
+        self.t = 100.0
+        if bus is not None:
+            orig = bus.write_i2c_block_data
+
+            def write(addr, reg, data):
+                self.t += write_ms / 1000.0
+                orig(addr, reg, data)
+            bus.write_i2c_block_data = write
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += max(s, 0.0001)
+
+
+class NowThread:
+    """Runs the target at start(), in the caller's thread."""
+    def __init__(self, target, args, daemon):
+        self.target, self.args = target, args
+
+    def start(self):
+        self.target(*self.args)
+
+
+def _meter_bits(bus):
+    return [(_word(d) >> 7) & 1 for a, r, d in bus.log if r == st.OLATA]
+
+
+def test_meter_schedule_with_bounces():
+    ev = st.meter_schedule(count=2, close_ms=100, period_ms=200, bounces=2, bounce_ms=3)
+    first = ev[:len(ev) // 2]
+    assert first == [(0, True, False), (3, False, False), (6, True, False), (9, False, False),
+                     (12, True, False), (88, False, False), (91, True, False), (94, False, False),
+                     (97, True, False), (100, False, True)]
+    assert [t - 200 for t, _, _ in ev[len(ev) // 2:]] == [t for t, _, _ in first]
+    assert st.meter_schedule(1, 60, 120) == [(0, True, False), (60, False, True)]
+
+
+@pytest.mark.parametrize("body", [
+    {"count": 0, "close_ms": 60, "period_ms": 200},
+    {"count": 1001, "close_ms": 60, "period_ms": 200},
+    {"count": 1, "close_ms": 2, "period_ms": 200},          # below 3 ms
+    {"count": 1, "close_ms": 200, "period_ms": 200},        # never opens
+    {"count": 1, "close_ms": 60, "period_ms": 200, "bounces": 1, "bounce_ms": 1},
+    {"count": 1, "close_ms": 60, "period_ms": 200, "bounces": 5, "bounce_ms": 3},   # 60 >= 60
+    {"count": 1000, "close_ms": 60, "period_ms": 60000},    # > 1 h
+    {"count": True, "close_ms": 60, "period_ms": 200},
+    {"count": 1, "close_ms": 60.5, "period_ms": 200},
+    {"count": 1, "close_ms": 60},
+    [],
+])
+def test_meter_request_refused(body):
+    with pytest.raises(ValueError):
+        st.parse_meter_request(body, _mcfg())
+
+
+def test_meter_needs_its_input_and_open_rest():
+    assert "bench-pulsos-medidor" not in st.capabilities(_icfg())
+    sw = st.Switches(_icfg(), bus_factory=lambda n: FakeBus())
+    assert st.api("GET", "/api/stim/meter", None, sw)[0] == 501
+    assert st.api("POST", "/api/stim/meter", lambda: {"count": 1, "close_ms": 60, "period_ms": 200}, sw)[0] == 501
+    with pytest.raises(st.StimConfigError):
+        _cfg(inputs=[{"input": "medidor", "address": 0x23, "contact": 7, "reset": "cerrado"}])
+
+
+def test_meter_train_counts_and_ends_open():
+    bus = FakeBus()
+    sw = st.Switches(_mcfg(), bus_factory=lambda n: bus)
+    sw.start()
+    clock = FakeClock(bus, write_ms=0.3)
+    req = st.parse_meter_request({"count": 3, "close_ms": 60, "period_ms": 120, "bounces": 1,
+                                  "bounce_ms": 3}, sw.config)
+    n0 = len(bus.log)
+    assert sw.meter_start(req, clock=clock, sleep=clock.sleep, thread=NowThread) == pytest.approx(0.36)
+    bits = [(_word(d) >> 7) & 1 for a, r, d in bus.log[n0:]]
+    assert bits == [1, 0, 1, 0, 1, 0] * 3                    # 1 bounce at each edge, ends open
+    assert all((_word(d) >> 6) & 1 == 0 for a, r, d in bus.log[n0:])   # boton untouched
+    m = sw.meter_status()
+    assert m["running"] is False and m["sent"] == 3 and m["late"] == 0 and m["errors"] == 0
+    assert 0 < m["max_error_ms"] <= st.METER_TOLERANCE_MS     # measured after the write
+
+
+def test_meter_late_edges_are_counted():
+    bus = FakeBus()
+    sw = st.Switches(_mcfg(), bus_factory=lambda n: bus)
+    sw.start()
+    clock = FakeClock(bus, write_ms=5.0)                      # a slow bus: every edge 5 ms late
+    req = st.parse_meter_request({"count": 2, "close_ms": 60, "period_ms": 200}, sw.config)
+    sw.meter_start(req, clock=clock, sleep=clock.sleep, thread=NowThread)
+    m = sw.meter_status()
+    assert m["sent"] == 2 and m["late"] == 4 and m["max_error_ms"] >= 5.0
+
+
+def test_meter_write_failure_stops_the_train_open():
+    bus = FakeBus()
+    sw = st.Switches(_mcfg(), bus_factory=lambda n: bus)
+    sw.start()
+    bus.fail_at = len(bus.log) + 1                            # the first opening is lost
+    clock = FakeClock()
+    req = st.parse_meter_request({"count": 5, "close_ms": 60, "period_ms": 200}, sw.config)
+    sw.meter_start(req, clock=clock, sleep=clock.sleep, thread=NowThread)
+    m = sw.meter_status()
+    assert m["errors"] == 1 and m["running"] is False and m["sent"] == 0
+    assert _meter_bits(bus)[-1] == 0                          # contact open
+
+
+def test_meter_one_at_a_time_and_set_or_reset_ends_it():
+    FakeTimer.pending = []
+    bus = FakeBus()
+    sw = st.Switches(_mcfg(), bus_factory=lambda n: bus)
+    sw.start()
+    held = []
+
+    def hold(target, args, daemon):
+        held.append((target, args))
+        return types.SimpleNamespace(start=lambda: None)
+    req = st.parse_meter_request({"count": 2, "close_ms": 60, "period_ms": 200}, sw.config)
+    assert sw.meter_start(req, thread=hold) == pytest.approx(0.4)
+    assert sw.meter_start(req, thread=hold) is None                       # 409
+    assert sw.pulse("medidor", 100, timer=FakeTimer) is None              # no pulse during a train
+    code, body, _ = st.api("POST", "/api/stim/meter", lambda: {"count": 1, "close_ms": 60, "period_ms": 200}, sw)
+    assert code == 409
+    sw.set("input", "medidor", "abierto")                                 # set ends the train
+    n0 = len(bus.log)
+    target, args = held[0]
+    target(*args)                                                         # stale thread writes nothing
+    assert len(bus.log) == n0 and sw.meter_status()["running"] is False
+    assert sw.meter_start(req, thread=hold) is not None
+    sw.reset()
+    assert sw.meter_status()["running"] is False
+
+
+def test_meter_routes():
+    bus = FakeBus()
+    sw = st.Switches(_mcfg(), bus_factory=lambda n: bus)
+    sw.start()
+    assert "/api/stim/meter" in st.ROUTES and "/api/stim/meter/stop" in st.SET_ROUTES
+    code, body, _ = st.api("GET", "/api/stim/meter", None, sw)
+    assert code == 200 and body["running"] is False and body["tolerance_ms"] == 2.0
+    assert st.api("POST", "/api/stim/meter", lambda: {"count": 1, "close_ms": 2, "period_ms": 9}, sw)[0] == 400
+    code, body, _ = st.api("POST", "/api/stim/meter/stop", lambda: {}, sw)
+    assert code == 200 and _meter_bits(bus)[-1] == 0
