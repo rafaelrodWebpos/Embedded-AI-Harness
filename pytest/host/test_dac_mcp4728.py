@@ -1,6 +1,9 @@
 """villa-3 (CR-TB-20): bench-dac pure logic — MCP4728 frames, config and request checks."""
+import importlib
 import json
 import pathlib
+import sys
+import types
 
 import pytest
 
@@ -178,3 +181,29 @@ def test_signal_generator_skips_si5351_probe_when_disabled(monkeypatch, enabled,
                               "gpclk": {"default_pin": 5}, "pe4302": {"enabled": False}})
     assert bool(calls) is probed
     assert gen.hardware_status()["si5351"] is probed
+
+
+def test_vref_lazos_channel_refuses_5v_without_writing(monkeypatch):
+    """villa §2: channel 2 (MCP6002 follower at 3.3 V, «vref lazos») never above 3.3 V.
+
+    The follower's input takes at most VDD + 0.3 V = 3.6 V and the DAC can give 5 V:
+    5 V on that channel must be refused (400), never clamped, and nothing written."""
+    data = json.loads(EXAMPLE.read_text())
+    cfg = dac.parse_config({**data, "enabled": True})
+    c2 = cfg["channels"][2]
+    assert c2["label"] == "vref lazos" and c2["max_v"] <= 3.3
+    for volts in (5.0, 3.6, 3.31):
+        with pytest.raises(ValueError):
+            dac.parse_set_request({"channel": 2, "volts": volts}, cfg)
+    # the route itself: 400 and no DAC write (portal imported with gpiod stubbed)
+    monkeypatch.setitem(sys.modules, "gpiod", types.ModuleType("gpiod"))
+    monkeypatch.syspath_prepend(str(EXAMPLE.parents[1]))
+    portal = importlib.import_module("portal")
+    writes, sent = [], []
+    monkeypatch.setattr(portal, "DAC", types.SimpleNamespace(
+        config=cfg, write=lambda ch, code: writes.append((ch, code)), status=lambda: {}))
+    for volts in (5.0, 3.3):
+        h = types.SimpleNamespace(_read_json=lambda v=volts: {"channel": 2, "volts": v},
+                                  _send_json=lambda body, status=200: sent.append(status))
+        portal.Handler._handle_dac_set(h)
+    assert sent == [400, 200] and len(writes) == 1 and writes[0][0] == 2
