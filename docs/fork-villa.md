@@ -141,6 +141,11 @@ ip_forward restored, closed state on failure).
   `pi/config/dac.json`). What each channel drives and its `max_v` are bench wiring
   facts written there by the owner; the example is the CR-TB-20 wiring (pressure
   0–5 V, battery-voltage input, loop reference through an MCP6002 follower at 3.3 V — channel 2, label `vref lazos`, `max_v` 3.3: 5 V is refused with 400 and nothing is written).
+* The cap lives only in `max_v`: with the internal reference a channel can reach
+  4.096 V, above the MCP6002's 3.6 V input limit. When installing or editing
+  `/etc/rfc2217/dac.json` on the bench, check channel 2 (`vref lazos`) keeps
+  `max_v` ≤ 3.3 and that `GET /api/dac/status` shows it; the 10 kΩ series
+  resistor at the follower's input is the second defence.
 * Only configured channels can be set; a value above `max_v` or below 0 is refused
   (400), never clamped. Rounding to a DAC code never goes above `max_v`.
 * Accuracy: a `vdd` channel is exactly as good as VDD (write the measured 5 V rail
