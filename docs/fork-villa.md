@@ -178,12 +178,14 @@ ip_forward restored, closed state on failure).
   | 5 V | MCP4728 DAC (CR-TB-20) | 0x60 (factory) |
   | 5 V | MCP23017 #1, CD4066BE of the 8 loops (CR-TB-16), loops 1–4 | 0x20 (000) |
   | 5 V | MCP23017 #2, CD4066BE of the 8 loops (CR-TB-16), loops 5–8 | 0x21 (001) |
-  | 5 V | MCP23017 #3, CD4066BE of the valve limits (force and cut, CR-TB-17) , float, mains, button (CR-TB-18) and meter (CR-TB-27) — 8 switches | 0x23 (011) |
+  | 5 V | MCP23017 #3, CD4066BE of the valve limits (force and cut, CR-TB-17), float, mains, button (CR-TB-18) and meter (CR-TB-27) — 8 switches | 0x23 (011) |
 
   Switch count (owner, 2026-12-02): 24 for the loops (3 per loop: series =
   open, parallel resistor = wet, short) + 4 for the valve limits + float + mains
   + button = 31; one expander per side of the 80–90 % rule, so a third one on
   the 5 V side. One MCP23017 of the five bought is a spare.
+  CR-TB-27 (2026-12-04) adds the meter switch, **proposed** on 0x23 pin 7
+  (32 switches, 0x23 at 8 of 16 pins): the owner confirms it with the wiring.
 
   The CD4066BE run at 5 V, driven by the 5 V MCP23017s. No two devices share an
   address (MCP23017 range 0x20–0x27, MCP4728 0x60–0x67); the four MCP23017s (0x20, 0x21, 0x22, 0x23) must
@@ -312,7 +314,9 @@ ip_forward restored, closed state on failure).
 * Timing: each edge at an absolute deadline from the train's start (no drift);
   the thread sleeps until 2 ms before it and then spins. The error of every edge
   is measured after its I²C write is acknowledged: `max_error_ms` is the worst,
-  `late` counts edges more than 2 ms late (CR-TB-27 asks ± 2 ms). A test must
+  `late` counts edges more than 2 ms late (CR-TB-27 asks ± 2 ms).
+  `duration_s` is `count × period_ms`: the last opening comes `period_ms −
+  close_ms` earlier, so it is an upper bound. A test must
   read `late == 0` before trusting a count near the 50 ms threshold; Linux is not
   real time and the bench says so instead of hiding it.
 * One train at a time (409); no `pulse` on `medidor` while it runs. Setting

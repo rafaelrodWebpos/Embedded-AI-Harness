@@ -591,8 +591,11 @@ def test_meter_one_at_a_time_and_set_or_reset_ends_it():
     target(*args)                                                         # stale thread writes nothing
     assert len(bus.log) == n0 and sw.meter_status()["running"] is False
     assert sw.meter_start(req, thread=hold) is not None
-    sw.reset()
-    assert sw.meter_status()["running"] is False
+    sw.reset()                                                            # reset ends it too
+    n0 = len(bus.log)
+    target, args = held[-1]
+    target(*args)
+    assert len(bus.log) == n0 and sw.meter_status()["running"] is False
 
 
 def test_meter_routes():
