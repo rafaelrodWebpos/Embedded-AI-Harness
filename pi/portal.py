@@ -37,6 +37,7 @@ import capture_controller
 import bench_i2c
 import dac_mcp4728
 import i2c_health
+import gpio_lectura
 import dut_outputs
 import stim_switches
 import dns_override
@@ -100,6 +101,9 @@ STIM = None
 # /etc/rfc2217/i2c_health.json enables it. Read-only; never probes an address that a
 # configured device owns (the DAC answers for its own address).
 I2C_HEALTH_CONFIG_FILE = "/etc/rfc2217/i2c_health.json"
+# villa: bench-gpio-read (2026-12-13). Read-only `pinctrl get` of the DUT-control GPIOs;
+# never requests a line and never changes a pull (see gpio_lectura.py).
+GPIO_READ = gpio_lectura.Reader()
 I2C_HEALTH = None
 
 
@@ -122,6 +126,8 @@ def _capabilities():
         caps.extend(stim_switches.capabilities(STIM.config))
     if I2C_HEALTH is not None:
         caps.append("bench-i2c-health")
+    if GPIO_READ.available:
+        caps.append("bench-gpio-read")
     return caps
 
 
@@ -2875,6 +2881,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path in stim_switches.ROUTES:
             status, body, _ = stim_switches.api("GET", path, None, STIM)
             self._send_json(body, status)
+        elif path == "/api/gpio/read":
+            if not GPIO_READ.available:
+                self._send_json({"ok": False, "error": "bench-gpio-read not available (no pinctrl)"}, 501)
+            else:
+                try:
+                    pins = gpio_lectura.parse_pins(parse_qs(parsed.query).get("pins", [""])[0])
+                except gpio_lectura.GpioReadError as exc:
+                    self._send_json({"ok": False, "error": str(exc)}, 400)
+                else:
+                    self._send_json({"ok": True, **GPIO_READ.read(pins)})
         elif path == "/api/i2c/health":
             if I2C_HEALTH is None:
                 self._send_json({"ok": False, "error": "bench-i2c-health not available"}, 501)

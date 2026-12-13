@@ -58,7 +58,7 @@ if [ -f /usr/local/bin/stim_switches.py ] && [ -f /etc/rfc2217/stim.json ]; then
 fi
 echo "4/5 restaurar los archivos del banco original"
 tar xzf "$SNAP/archivos-antes.tgz" -C /
-rm -f /usr/local/bin/ap_egress.py /usr/local/bin/dns_override.py /usr/local/bin/capture_controller.py /usr/local/bin/bench_i2c.py /usr/local/bin/dac_mcp4728.py /usr/local/bin/i2c_health.py /usr/local/bin/dut_outputs.py /usr/local/bin/stim_switches.py \
+rm -f /usr/local/bin/ap_egress.py /usr/local/bin/dns_override.py /usr/local/bin/capture_controller.py /usr/local/bin/bench_i2c.py /usr/local/bin/dac_mcp4728.py /usr/local/bin/i2c_health.py /usr/local/bin/gpio_lectura.py /usr/local/bin/dut_outputs.py /usr/local/bin/stim_switches.py \
       /usr/local/bin/api_auth.py /usr/local/bin/run_dir.py /usr/local/bin/multipart_body.py /usr/local/bin/flash_args.py \
       /usr/local/share/harness/build /tmp/mqtt-tester/passwd /tmp/wifi-tester/dns-override-hosts \
       /etc/rfc2217/api-token /etc/rfc2217/mqtt-allow /etc/rfc2217/dac.json /etc/rfc2217/i2c_health.json /etc/rfc2217/dut_outputs.json /etc/rfc2217/stim.json
@@ -82,12 +82,13 @@ restos=""
 [ -e /usr/local/bin/dac_mcp4728.py ] && restos="$restos /usr/local/bin/dac_mcp4728.py"
 [ -e /etc/rfc2217/i2c_health.json ] && restos="$restos /etc/rfc2217/i2c_health.json"
 [ -e /usr/local/bin/i2c_health.py ] && restos="$restos /usr/local/bin/i2c_health.py"
+[ -e /usr/local/bin/gpio_lectura.py ] && restos="$restos /usr/local/bin/gpio_lectura.py"
 [ -e /etc/rfc2217/dut_outputs.json ] && restos="$restos /etc/rfc2217/dut_outputs.json"
 [ -e /usr/local/bin/dut_outputs.py ] && restos="$restos /usr/local/bin/dut_outputs.py"
 [ -e /etc/rfc2217/stim.json ] && restos="$restos /etc/rfc2217/stim.json"
 [ -e /usr/local/bin/stim_switches.py ] && restos="$restos /usr/local/bin/stim_switches.py"
 echo "ficheros del fork que quedan:${restos:- ninguno}"
-if [ "$quedan" -ne 0 ] || [ -n "$restos" ] || [ -z "$info" ] || echo "$info" | grep -qE 'bench-ap-internet|bench-dns-override|bench-traffic-capture|bench-mqtt-auth|bench-dac|bench-i2c-health|bench-salidas-dut|bench-lazos-fuga|bench-finales-valvula|bench-entradas-digitales|bench-pulsos-medidor'; then
+if [ "$quedan" -ne 0 ] || [ -n "$restos" ] || [ -z "$info" ] || echo "$info" | grep -qE 'bench-ap-internet|bench-dns-override|bench-traffic-capture|bench-mqtt-auth|bench-dac|bench-i2c-health|bench-gpio-read|bench-salidas-dut|bench-lazos-fuga|bench-finales-valvula|bench-entradas-digitales|bench-pulsos-medidor'; then
     echo "VUELTA ATRÁS INCOMPLETA: revisar a mano"; exit 1
 fi
 echo "Banco original restaurado. (Este comando se queda en /usr/local/sbin; se puede borrar.)"
