@@ -2404,6 +2404,12 @@ def _load_gpio_wiring() -> dict:
         return {}
 
 
+def _now_local_iso() -> str:
+    """Wall-clock time WITH its UTC offset (e.g. 2026-12-12T19:15:03-04:00), from the Pi's time
+    zone. A bare local time is ambiguous once read on another machine or after a zone change."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
 def _save_gpio_wiring(label: str, record: dict):
     data = _load_gpio_wiring()
     data[label] = record
@@ -2502,7 +2508,7 @@ def test_gpio_wiring(slot: dict) -> dict:
         "boot_wired": result["boot_wired"],
         "gpio_wired": wired,
         "detail": result["detail"],
-        "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "checked_at": _now_local_iso(),
     })
     log_activity(f"gpio-test({label}): EN={result['en_wired']} "
                  f"BOOT={result['boot_wired']} — {result['detail']}",
