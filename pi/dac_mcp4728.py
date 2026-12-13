@@ -198,6 +198,14 @@ class Mcp4728:
             for ch, code in reset_plan(self.config):
                 self._write(ch, code)
 
+    def probe(self, address=None):
+        """Read-only presence check for i2c_health (the DAC stays the only owner of its
+        address): an SMBus receive byte under the DAC's own lock, never a write. True on
+        an ACK in any of 3 reads, False when none answers (one miss is not a fault)."""
+        import i2c_health
+        with self._lock:
+            return i2c_health.probe_read(self._bus.read_byte, self.config["address"])
+
     def status(self):
         vdd = self.config["vdd_v"]
         out = []

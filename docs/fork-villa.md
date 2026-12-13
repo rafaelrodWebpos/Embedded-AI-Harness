@@ -360,6 +360,30 @@ Known and accepted (low):
   `vdd_v`, the output can pass `max_v` by the same ratio. Measure VDD when
   wiring; channels that feed 3.3 V circuits use the internal reference.
 
+### villa: `bench-i2c-health` (hardware health, part A, 2026-12-13) — not installed
+
+Read-only: which I²C addresses answer on the Pi's bus, against a list kept on the Pi.
+
+* `pi/i2c_health.py`; config `/etc/rfc2217/i2c_health.json` (installed **disabled**
+  from `pi/config/i2c_health.json`; install.sh never overwrites the Pi's own file).
+  Each entry: `address`, `label`, `expect` = `present` or `absent` (an address that must
+  not answer here, e.g. a chip that now lives on the DUT's bus: if it answers, the
+  buses are joined).
+* `GET /api/i2c/health` (token as every route; 501 when off): `result` = `ok`,
+  `falla` (a probed address does not match) or `incompleto` (an address was not
+  probed); `missing`, `unexpected`, one row per address and `checked_at` with its
+  UTC offset.
+* **Never writes:** each probe is an SMBus receive byte (a read transfer). No
+  quick-write (i2cdetect's default), no register pointer, no data byte.
+* **One owner per address:** an address claimed by a configured device is not
+  probed from here. The DAC answers for its own address (`Mcp4728.probe`, the same
+  read under its lock); an enabled Si5351 or an expander address is reported as
+  "not probed" with its owner.
+* **One miss is not a fault:** absent only after 3 reads in a row without ACK,
+  20 ms apart; one ACK = present.
+* Host tests: `pytest/host/test_i2c_health.py` (a bus that fails the test on any
+  write; retries; owner rules; wiring of route, capability, install and way back).
+
 ## Install on the Pi
 
 0. **Snapshot** (needed by the way back), as root on the Pi:

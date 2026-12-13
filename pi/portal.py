@@ -36,6 +36,7 @@ import api_auth
 import capture_controller
 import bench_i2c
 import dac_mcp4728
+import i2c_health
 import dut_outputs
 import stim_switches
 import dns_override
@@ -95,6 +96,11 @@ DUT_OUTPUTS = None
 # /etc/rfc2217/stim.json enables them and the 5 V expanders answered their set-up.
 STIM_CONFIG_FILE = "/etc/rfc2217/stim.json"
 STIM = None
+# villa (hardware health, part A): bench-i2c-health, only when
+# /etc/rfc2217/i2c_health.json enables it. Read-only; never probes an address that a
+# configured device owns (the DAC answers for its own address).
+I2C_HEALTH_CONFIG_FILE = "/etc/rfc2217/i2c_health.json"
+I2C_HEALTH = None
 
 
 def _capabilities():
@@ -114,6 +120,8 @@ def _capabilities():
         caps.append("bench-salidas-dut")
     if STIM is not None:
         caps.extend(stim_switches.capabilities(STIM.config))
+    if I2C_HEALTH is not None:
+        caps.append("bench-i2c-health")
     return caps
 
 
@@ -2867,6 +2875,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path in stim_switches.ROUTES:
             status, body, _ = stim_switches.api("GET", path, None, STIM)
             self._send_json(body, status)
+        elif path == "/api/i2c/health":
+            if I2C_HEALTH is None:
+                self._send_json({"ok": False, "error": "bench-i2c-health not available"}, 501)
+            else:
+                self._send_json({"ok": True, **I2C_HEALTH.check()})
         elif path == "/api/dac/status":
             if DAC is None:
                 self._send_json({"ok": False, "error": "bench-dac not available"}, 501)
@@ -6220,7 +6233,7 @@ async function sdrPoll() {
 # ---------------------------------------------------------------------------
 
 def main():
-    global slots, host_ip, hostname, _egress_ready, _dns_override_ready, API_TOKEN, DAC, DUT_OUTPUTS, STIM
+    global slots, host_ip, hostname, _egress_ready, _dns_override_ready, API_TOKEN, DAC, DUT_OUTPUTS, STIM, I2C_HEALTH
 
     slots = load_config(CONFIG_FILE)
 
@@ -6332,6 +6345,19 @@ def main():
             STIM = sw
     except Exception as e:
         print(f"[portal] stimulus switches unavailable: {e}", flush=True)
+    # villa (hardware health, part A): read-only I2C presence check. It owns no
+    # address: claimed ones are probed by their owner (DAC) or left alone.
+    try:
+        cfg = i2c_health.load_config(I2C_HEALTH_CONFIG_FILE)
+        if cfg is not None:
+            I2C_HEALTH = i2c_health.Checker(
+                cfg, claims=bench_i2c.claims(
+                    _siggen_cfg, _cfg_or_none(dac_mcp4728.load_config, DAC_CONFIG_FILE),
+                    _cfg_or_none(dut_outputs.load_config, DUT_OUTPUTS_CONFIG_FILE),
+                    _cfg_or_none(stim_switches.load_config, STIM_CONFIG_FILE)),
+                owners={bench_i2c.DAC: DAC})
+    except Exception as e:
+        print(f"[portal] I2C health unavailable: {e}", flush=True)
     # DNS override starts OFF too (bench-dns-override).
     try:
         wifi_controller.dns_override_reset()

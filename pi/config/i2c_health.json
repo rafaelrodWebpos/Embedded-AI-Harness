@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "bus": 1,
+  "addresses": [
+    {"address": 72, "label": "ADS1115 0x48 (blue)", "expect": "present"},
+    {"address": 73, "label": "ADS1115 0x49 (blue)", "expect": "present"},
+    {"address": 74, "label": "ADS1115 0x4A (blue)", "expect": "present"},
+    {"address": 96, "label": "MCP4728 0x60 (red)", "expect": "present"}
+  ]
+}
