@@ -385,6 +385,22 @@ Read-only: which I²C addresses answer on the Pi's bus, against a list kept on t
 * Host tests: `pytest/host/test_i2c_health.py` (a bus that fails the test on any
   write; retries; owner rules; wiring of route, capability, install and way back).
 
+### villa: `bench-gpio-read` (2026-12-13) — not installed
+
+Read-only state of the DUT-control GPIOs (16–27), as `pinctrl get` sees them.
+
+* `GET /api/gpio/read?pins=23,24,25-26` (default: all 16–27; any other pin → 400; no
+  `pinctrl` on the Pi → 501): per pin `func` (ip/op/a0…/no), `pull` (pu/pd/pn), `level`
+  (hi/lo) and the `raw` line.
+* Why: `/api/gpio/status` lists only lines the portal requested, and reading through
+  `/api/gpio/set` `"z"` re-requests the line as an input and can change its pull. This
+  route never requests a line and never writes: one `pinctrl get <pin>` per pin.
+* One miss is not a fault: up to 3 attempts per pin (3 s timeout each); a pin that never
+  answers reports `error`, the others still answer.
+* Module `pi/gpio_lectura.py`; host tests `pytest/host/test_gpio_lectura.py` (only
+  `pinctrl get <pin>` may run; retries; parsing; wiring of route, capability, install and
+  way back).
+
 ## Install on the Pi
 
 0. **Snapshot** (needed by the way back), as root on the Pi:
