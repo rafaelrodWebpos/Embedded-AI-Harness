@@ -146,6 +146,7 @@ cp "$SCRIPT_DIR/dns_override.py"            /usr/local/bin/dns_override.py
 cp "$SCRIPT_DIR/capture_controller.py"      /usr/local/bin/capture_controller.py
 cp "$SCRIPT_DIR/bench_i2c.py"               /usr/local/bin/bench_i2c.py
 cp "$SCRIPT_DIR/dac_mcp4728.py"             /usr/local/bin/dac_mcp4728.py
+cp "$SCRIPT_DIR/i2c_health.py"              /usr/local/bin/i2c_health.py
 cp "$SCRIPT_DIR/dut_outputs.py"             /usr/local/bin/dut_outputs.py
 cp "$SCRIPT_DIR/stim_switches.py"           /usr/local/bin/stim_switches.py
 cp "$SCRIPT_DIR/api_auth.py"                /usr/local/bin/api_auth.py
@@ -288,6 +289,11 @@ fi
 if [ ! -f /etc/rfc2217/dac.json ]; then
     echo "Installing default DAC config (disabled; CR-TB-20)..."
     cp "$SCRIPT_DIR/config/dac.json" /etc/rfc2217/dac.json
+fi
+
+if [ ! -f /etc/rfc2217/i2c_health.json ]; then
+    echo "Installing default I2C health config (disabled; read-only)..."
+    cp "$SCRIPT_DIR/config/i2c_health.json" /etc/rfc2217/i2c_health.json
 fi
 
 if [ ! -f /etc/rfc2217/signalgen.json ]; then
