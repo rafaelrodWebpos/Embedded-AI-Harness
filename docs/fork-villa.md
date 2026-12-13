@@ -368,7 +368,8 @@ Read-only: which I²C addresses answer on the Pi's bus, against a list kept on t
   from `pi/config/i2c_health.json`; install.sh never overwrites the Pi's own file).
   Each entry: `address`, `label`, `expect` = `present` or `absent` (an address that must
   not answer here, e.g. a chip that now lives on the DUT's bus: if it answers, the
-  buses are joined).
+  buses are joined). The shipped list: 0x60 (red MCP4728) present; 0x48, 0x49 and 0x4A
+  (blue ADS1115, now on the DUT's own I²C bus) absent.
 * `GET /api/i2c/health` (token as every route; 501 when off): `result` = `ok`,
   `falla` (a probed address does not match) or `incompleto` (an address was not
   probed); `missing`, `unexpected`, one row per address and `checked_at` with its

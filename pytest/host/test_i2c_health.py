@@ -57,7 +57,10 @@ def test_shipped_example_is_disabled_and_valid_when_enabled():
     data = json.loads((CONFIG / "i2c_health.json").read_text())
     assert data["enabled"] is False and ih.parse_config(data) is None
     c = ih.parse_config({**data, "enabled": True})
-    assert [e["address"] for e in c["addresses"]] == [0x48, 0x49, 0x4A, 0x60]
+    # Owner decision 2026-12-13: the blue ADS1115 live on the DUT's own I2C bus; the Pi
+    # must see only the red MCP4728. A blue answering here means the buses are joined.
+    assert [(e["address"], e["expect"]) for e in c["addresses"]] == [
+        (0x60, "present"), (0x48, "absent"), (0x49, "absent"), (0x4A, "absent")]
 
 
 @pytest.mark.parametrize("enabled", [None, False, "true", 1])
