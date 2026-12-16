@@ -1,0 +1,15 @@
+# Dependabot solo para avisos de seguridad (decisión del 12-dic-2026), sin auto-merge.
+# open-pull-requests-limit: 0 apaga las actualizaciones de versión; los PR de seguridad, si
+# «Dependabot security updates» está activo en el repo, se revisan y se unen a mano con la CI en verde.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
