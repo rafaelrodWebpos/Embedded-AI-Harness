@@ -148,6 +148,7 @@ cp "$SCRIPT_DIR/bench_i2c.py"               /usr/local/bin/bench_i2c.py
 cp "$SCRIPT_DIR/dac_mcp4728.py"             /usr/local/bin/dac_mcp4728.py
 cp "$SCRIPT_DIR/i2c_health.py"              /usr/local/bin/i2c_health.py
 cp "$SCRIPT_DIR/gpio_lectura.py"            /usr/local/bin/gpio_lectura.py
+cp "$SCRIPT_DIR/guardia_riesgo.py"          /usr/local/bin/guardia_riesgo.py
 cp "$SCRIPT_DIR/dut_outputs.py"             /usr/local/bin/dut_outputs.py
 cp "$SCRIPT_DIR/stim_switches.py"           /usr/local/bin/stim_switches.py
 cp "$SCRIPT_DIR/api_auth.py"                /usr/local/bin/api_auth.py

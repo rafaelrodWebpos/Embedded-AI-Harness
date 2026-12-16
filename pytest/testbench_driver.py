@@ -582,18 +582,33 @@ class TestbenchDriver:
                               {"spec": spec, "phase": phase, "total": total})
 
     def test_step(self, test_id: str, name: str, step: str,
-                  manual: bool = False) -> dict:
-        """Update the current test step shown on the Pi UI."""
-        return self._api_post("/api/test/update",
-                              {"current": {"id": test_id, "name": name,
-                                           "step": step, "manual": manual}})
+                  manual: bool = False, nivel: str | None = None) -> dict:
+        """Update the current test step shown on the Pi UI.
+
+        ``nivel`` is the test's risk level from the plan (critico / importante /
+        confort). The Pi's risk guard rejects a step without it, and rejects confort
+        (CI only, rule 4.1).
+        """
+        current = {"id": test_id, "name": name, "step": step, "manual": manual}
+        if nivel is not None:
+            current["nivel"] = nivel
+        return self._api_post("/api/test/update", {"current": current})
 
     def test_result(self, test_id: str, name: str, result: str,
-                    details: str = "") -> dict:
-        """Record a test result (PASS/FAIL/SKIP)."""
-        return self._api_post("/api/test/update",
-                              {"result": {"id": test_id, "name": name,
-                                          "result": result, "details": details}})
+                    details: str = "", causa: str | None = None) -> dict:
+        """Record a test result (PASS/FAIL/SKIP).
+
+        ``causa="hardware"`` on a FAIL counts toward the Pi guard's cap of consecutive
+        bench-hardware failures (rule 4.11: park after 2).
+        """
+        res = {"id": test_id, "name": name, "result": result, "details": details}
+        if causa is not None:
+            res["causa"] = causa
+        return self._api_post("/api/test/update", {"result": res})
+
+    def test_resume(self, motivo: str) -> dict:
+        """Release the guard after a parked hardware cap; needs a written reason."""
+        return self._api_post("/api/test/update", {"reanudar": motivo})
 
     def test_end(self) -> dict:
         """End the test session."""
@@ -1095,3 +1110,17 @@ class TestbenchDriver:
         except urllib.error.URLError as e:
             raise CommandTimeout(f"POST /api/flash: {e}")
 
+
+
+def nivel_del_plan(ruta_plan: str, test_id: str) -> str | None:
+    """Risk level (``nivel:``) of one test in the project's test plan, or None.
+
+    Needs PyYAML (a client-side tool, not a Pi one; imported lazily on purpose).
+    """
+    import yaml
+    with open(ruta_plan, encoding="utf-8") as f:
+        plan = yaml.safe_load(f)
+    for t in plan.get("tests", []):
+        if t.get("id") == test_id:
+            return t.get("nivel")
+    return None
