@@ -38,6 +38,7 @@ import bench_i2c
 import dac_mcp4728
 import i2c_health
 import gpio_lectura
+import guardia_riesgo
 import dut_outputs
 import stim_switches
 import dns_override
@@ -191,6 +192,7 @@ _human_lock = threading.Lock()
 # UI polls via GET /api/test/progress.
 _test_lock = threading.Lock()
 _test_session = None  # dict or None; see _handle_test_update for schema
+_guardia = guardia_riesgo.Guardia()  # nivel de riesgo por prueba y tope de fallas de hardware (4.1/4.11)
 
 # GPIO control — drive Pi GPIO pins from test scripts (e.g. hold DUT GPIO low)
 _gpio_lock = threading.Lock()
@@ -4125,9 +4127,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """GET /api/test/progress — UI polls this for test session state."""
         with _test_lock:
             if _test_session is None:
-                self._send_json({"ok": True, "active": False})
+                self._send_json({"ok": True, "active": False, "guardia": _guardia.estado()})
             else:
-                self._send_json({"ok": True, "active": True, **_test_session})
+                self._send_json({"ok": True, "active": True, **_test_session,
+                                 "guardia": _guardia.estado()})
 
     def _handle_test_update(self):
         """POST /api/test/update — test scripts push progress updates."""
@@ -4139,6 +4142,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         with _test_lock:
+            codigo, motivo = _guardia.revisar(body)
+            if codigo != 200:
+                self._send_json({"ok": False, "error": motivo, "guardia": _guardia.estado()}, codigo)
+                return
+            if "reanudar" in body:
+                self._send_json({"ok": True, "guardia": _guardia.estado()})
+                return
+
             # End session
             if body.get("end"):
                 _test_session = None
