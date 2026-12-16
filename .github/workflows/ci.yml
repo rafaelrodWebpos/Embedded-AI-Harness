@@ -58,3 +58,10 @@ jobs:
           tar xzf gl.tgz gitleaks
       - name: Scan the fork's commits
         run: ./gitleaks git --redact --no-banner --exit-code 1 --log-opts="${FORK_BASE}..HEAD" .
+      - name: Datos de la casa en lo que agrega el PR (MAC, IP privada, ID de nodo)
+        # Solo el PR: lo ya publicado del fork es de la decisión del propietario. El nombre de la villa
+        # y el SSID los cubre el pre-push local (patrones del archivo de entorno), no hay secreto aquí.
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 tools/ci/datos_casa.py "$BASE_SHA..HEAD"
